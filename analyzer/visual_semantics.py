@@ -194,7 +194,7 @@ def analyze_image_semantics(
 def _resolve_device(configured: str, torch_module: Any) -> str:
     value = configured.strip().lower()
     if value != "auto":
-        return configured
+        return value
     return "cuda" if torch_module.cuda.is_available() else "cpu"
 
 

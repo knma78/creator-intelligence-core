@@ -1,0 +1,3 @@
+# Standalone Bilibili export: no analysis, speech or image stack.
+requests>=2.32.0
+yt-dlp>=2026.7.4

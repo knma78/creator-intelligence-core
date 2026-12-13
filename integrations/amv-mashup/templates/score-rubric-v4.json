@@ -1,0 +1,55 @@
+{
+  "hard_cues": {
+    "bands": {
+      "none": {"max_abs_ms": 45, "rule": "within_45ms", "basis": "绝对误差在 45 毫秒以内。"},
+      "minor": {"max_abs_ms": 90, "rule": "over_45ms", "basis": "绝对误差超过 45 毫秒，至多 90 毫秒。"},
+      "clear": {"max_abs_ms": 170, "rule": "over_90ms", "basis": "绝对误差超过 90 毫秒，至多 170 毫秒。"},
+      "severe": {"max_abs_ms": null, "rule": "over_170ms", "basis": "绝对误差超过 170 毫秒。"}
+    },
+    "missed": {"level": "severe", "rule": "hard_missed", "basis": "已听清指定音头，回放确认没有对应的画面事件。"}
+  },
+  "reviews": {
+    "emotion": {
+      "follows_phrase": {"level": "none", "basis": "表情、动作、构图或有铺垫的反差承接了这句音乐的走向。"},
+      "brief_drift": {"level": "minor", "basis": "一瞬间的选镜偏离情绪，下一处动作在转折前接回，整句意思完整。"},
+      "partly_detached": {"level": "clear", "basis": "乐句内一段清楚的积蓄、释放或回落没有画面回应，前后仍有呼应。", "follow_up": "再指出脱节持续到哪里或在哪里接回。"},
+      "turn_lost": {"level": "severe", "basis": "整句的主要转折落空或被相反的画面抵消，直到句末也没有形成有意反差。", "follow_up": "回看句末并记录转折落空后的声画关系。"}
+    },
+    "timing": {
+      "window_met": {"level": "none", "basis": "可辨的动作、表情变化或有意停留覆盖了预先选定的音乐进入、变化或释放。"},
+      "edge_drift": {"level": "minor", "basis": "画面变化擦过渐变窗口边缘，仍能清楚辨认它回应的是同一次音乐事件。"},
+      "partial_overlap": {"level": "clear", "basis": "只能在渐变的一端看到呼应，音乐和动作的主要变化已明显分开。", "follow_up": "在同一窗口的另一端记录音乐和画面。"},
+      "window_missed": {"level": "severe", "basis": "回放整个指定窗口后，仍找不到回应这次进入、转折或释放的画面变化或停留。", "follow_up": "再给出该音乐变化结束时的画面。"}
+    },
+    "pacing": {
+      "phrase_readable": {"level": "none", "basis": "切镜或镜内动作让铺垫、推进和收束可读，留白给反应留足时间。"},
+      "brief_rush_or_drag": {"level": "minor", "basis": "一刀略抢或一个停留略长，下一动作接回节奏，反应仍然看得清。"},
+      "passage_rushed_or_flat": {"level": "clear", "basis": "连续一段的密度或镜内动作与音乐疏密脱节，压掉反应或使推进停住。", "follow_up": "再给出下一个受影响的动作或反应。"},
+      "phrase_shape_lost": {"level": "severe", "basis": "全句都在抢切或停滞，音乐的蓄力、爆发或收束在画面节奏里读不出来。", "follow_up": "再给出音乐收束前仍未得到节奏回应的时码。"}
+    },
+    "stability": {
+      "continuous": {"level": "none", "basis": "切口与构图连贯。原片运镜或有音乐依据的震动仍让人看清动作。"},
+      "isolated_twitch": {"level": "minor", "basis": "单个切口轻抖或闪一下，动作、位置与方向仍连续。"},
+      "continuity_broken": {"level": "clear", "basis": "一个明显的回跳、重帧、残影或数次轻抖打断了局部动作，后续仍看得清。"},
+      "repeated_disruption": {"level": "severe", "basis": "本句反复在换片段时跳动，或持续卡顿，以致整段动作难以跟随。", "follow_up": "记录另一个抖动的切口，或持续卡顿的后一个可见位置。"}
+    }
+  },
+  "highlights": {
+    "musical_echo": {
+      "standard": {"points": 0, "basis": "只观察到规定的基础对位。", "moments": []},
+      "extra_accent": {"points": 1, "basis": "指定落点之外，一次可指出的表情、动作或光色回应了次重音、歌词或尾音。", "moments": ["额外回应"]},
+      "paired_echo": {"points": 2, "basis": "相邻的两个声音细节各有可辨的画面动作，两次回应连起来才有这层效果。", "moments": ["第一组声画", "第二组声画"]},
+      "phrase_echo": {"points": 3, "basis": "句首引出的声画关系在同一乐句收束时得到回答，贯穿这句配乐。", "moments": ["句内铺垫", "句内回应"]},
+      "turn_reframed": {"points": 4, "basis": "关键音乐转折改变了前面声画关系的含义，转折后的画面能说明改变了什么。", "moments": ["转折前的关系", "关键音乐转折", "转折后的新作用"]},
+      "motif_return": {"points": 5, "basis": "声音与画面的对应关系先建立、随音乐变形、再回收，三个阶段共同完成全片的表达。", "moments": ["建立声画动机", "随音乐变形", "收回动机"]}
+    },
+    "editorial_meaning": {
+      "standard": {"points": 0, "basis": "画面说明了本来的内容。", "moments": []},
+      "revealing_detail": {"points": 1, "basis": "一次取景或刻意停留让细小动作、物件或人物关系多透露了一层信息。", "moments": ["新增的细节"]},
+      "adjacent_link": {"points": 2, "basis": "相邻两幅画面的顺序造成可描述的对照或因果，互换顺序会改变读法。", "moments": ["前一画面", "后一画面"]},
+      "phrase_payoff": {"points": 3, "basis": "同一乐句内前面留下的问题、动作或物件，在收束时由后面的镜头回应。", "moments": ["提出线索", "句内回收"]},
+      "turn_reveal": {"points": 4, "basis": "关键转折处的揭示让人重新理解此前的镜头，并改变随后人物或物件的意义。", "moments": ["原有读法", "转折处揭示", "揭示后的读法"]},
+      "motif_payoff": {"points": 5, "basis": "全片建立视觉线索，在另一处语境改变它的意思，末段回收使三处镜头共同完成表达。", "moments": ["埋下线索", "改变语境", "末段回收"]}
+    }
+  }
+}

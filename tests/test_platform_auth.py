@@ -34,6 +34,7 @@ class PlatformAuthTests(unittest.TestCase):
             output_dir=root / "output",
             cache_dir=root / "cache",
             logs_dir=root / "logs",
+            acquisition_use_login=True,
         )
 
     def tearDown(self) -> None:
@@ -80,7 +81,7 @@ class PlatformAuthTests(unittest.TestCase):
             get_platform_auth_status("bilibili", self.settings)["ready"]
         )
 
-    def test_unauthorized_platform_is_blocked_before_download(self) -> None:
+    def test_explicit_authorization_utility_still_checks_saved_session(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "Cookie 授权"):
             ensure_platform_authorized("youtube", self.settings)
 

@@ -95,7 +95,7 @@ function Get-WebHealth {
         [int]$TimeoutSeconds = 2
     )
     try {
-        $healthUrl = $Url.TrimEnd("/") + "/api/health"
+        $healthUrl = $Url.TrimEnd("/") + "/api/health?compact=1"
         $health = Invoke-RestMethod -Uri $healthUrl -TimeoutSec $TimeoutSeconds
         if ([bool]$health.ok) {
             return $health
@@ -189,6 +189,9 @@ function Start-WebUi {
     if ($existingHealth) {
         Write-Result "服务状态" "已运行" Green
         Write-Result "访问地址" $savedUrl Cyan
+        if (-not $existingHealth.features.bilibili_download_workspace) {
+            Write-Host "当前后台是旧版，不支持独立 B站下载。请在现有任务结束后选择「3. 重启并打开工作台」。" -ForegroundColor Yellow
+        }
         if ($OpenBrowser) {
             Start-Process $savedUrl
         }

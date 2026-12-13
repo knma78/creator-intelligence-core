@@ -1,0 +1,3 @@
+# Minimal Web UI for local MP4 production. Install FFmpeg + FFprobe separately.
+# Narration: local Windows Chinese SAPI voice, or optional edge-tts.
+pillow>=10.0.0

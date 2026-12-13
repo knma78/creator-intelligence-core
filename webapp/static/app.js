@@ -1,11 +1,26 @@
+// State-changing requests use JSON so browsers cannot send them as simple
+// cross-origin form requests. The server independently verifies Host and Origin.
+const contentResearchFetch = window.fetch.bind(window);
+window.fetch = (input, init = {}) => {
+  const options = { ...init };
+  if ((options.method || "GET").toUpperCase() === "POST") {
+    const headers = new Headers(options.headers || {});
+    if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+    options.headers = headers;
+  }
+  return contentResearchFetch(input, options);
+};
+
 const panels = document.querySelectorAll(".panel");
-const navItems = document.querySelectorAll(".nav-item");
+const navItems = document.querySelectorAll(".nav-item[data-panel]");
 const jobForm = document.getElementById("jobForm");
 const sourceInput = document.getElementById("sourceInput");
 const sourceHint = document.getElementById("sourceHint");
 const limitInput = document.getElementById("limitInput");
 const v3Input = document.getElementById("v3Input");
 const kbInput = document.getElementById("kbInput");
+const useSavedLoginInput = document.getElementById("useSavedLoginInput");
+useSavedLoginInput.checked = false;
 const playbackCaptureInput = document.getElementById("playbackCaptureInput");
 const captureDurationInput = document.getElementById("captureDurationInput");
 const contentWorkOptions = document.getElementById("contentWorkOptions");
@@ -14,7 +29,6 @@ const contentCategoryInput = document.getElementById("contentCategoryInput");
 const modeInputs = [...document.querySelectorAll('input[name="mode"]')];
 const startButton = document.getElementById("startButton");
 const buildKbButton = document.getElementById("buildKbButton");
-const buildAdvancedKbButton = document.getElementById("buildAdvancedKbButton");
 const douyinAccess = document.getElementById("douyinAccess");
 const douyinAccessMessage = document.getElementById("douyinAccessMessage");
 const douyinLoginButton = document.getElementById("douyinLoginButton");
@@ -50,23 +64,6 @@ const reportForm = document.getElementById("reportForm");
 const reportInput = document.getElementById("reportInput");
 const reportTopKInput = document.getElementById("reportTopKInput");
 const reportRebuildInput = document.getElementById("reportRebuildInput");
-const novelForm = document.getElementById("novelForm");
-const novelOperationInput = document.getElementById("novelOperationInput");
-const novelLanguageInput = document.getElementById("novelLanguageInput");
-const novelTargetCharsInput = document.getElementById("novelTargetCharsInput");
-const novelTargetLabel = document.getElementById("novelTargetLabel");
-const novelCorpusInput = document.getElementById("novelCorpusInput");
-const novelNativeReviewWrap = document.getElementById("novelNativeReviewWrap");
-const novelNativeReviewInput = document.getElementById("novelNativeReviewInput");
-const novelRequestInput = document.getElementById("novelRequestInput");
-const novelSourceField = document.getElementById("novelSourceField");
-const novelSourceInput = document.getElementById("novelSourceInput");
-const novelFormHint = document.getElementById("novelFormHint");
-const novelSubmitButton = document.getElementById("novelSubmitButton");
-const novelSkillBadge = document.getElementById("novelSkillBadge");
-const novelSkillMeta = document.getElementById("novelSkillMeta");
-const novelReviewBadge = document.getElementById("novelReviewBadge");
-const novelReviewMeta = document.getElementById("novelReviewMeta");
 const searchForm = document.getElementById("searchForm");
 const searchInput = document.getElementById("searchInput");
 const searchResults = document.getElementById("searchResults");
@@ -77,26 +74,15 @@ const knowledgeStatus = document.getElementById("knowledgeStatus");
 const knowledgeMeta = document.getElementById("knowledgeMeta");
 const knowledgeRules = document.getElementById("knowledgeRules");
 const knowledgeReviewer = document.getElementById("knowledgeReviewer");
-const advisorForm = document.getElementById("advisorForm");
-const advisorInput = document.getElementById("advisorInput");
-const advisorMinSamplesInput = document.getElementById("advisorMinSamplesInput");
-const advisorResults = document.getElementById("advisorResults");
-const advisorSubmitButton = document.getElementById("advisorSubmitButton");
 const gapRefreshButton = document.getElementById("gapRefreshButton");
 const gapDashboard = document.getElementById("gapDashboard");
 const gapMeta = document.getElementById("gapMeta");
-const discoveryRefreshButton = document.getElementById("discoveryRefreshButton");
-const discoveryAbilityInput = document.getElementById("discoveryAbilityInput");
-const discoveryMeta = document.getElementById("discoveryMeta");
-const discoveryDashboard = document.getElementById("discoveryDashboard");
-const candidateForm = document.getElementById("candidateForm");
-const candidateNameInput = document.getElementById("candidateNameInput");
-const candidatePlatformInput = document.getElementById("candidatePlatformInput");
-const candidateAbilityInput = document.getElementById("candidateAbilityInput");
-const candidateUrlInput = document.getElementById("candidateUrlInput");
 const historyList = document.getElementById("historyList");
 const productionForm = document.getElementById("productionForm");
 const productionModeSelect = document.getElementById("productionModeSelect");
+const productionOutputSelect = document.getElementById("productionOutputSelect");
+const productionNovelFields = document.getElementById("productionNovelFields");
+const productionNovelFile = document.getElementById("productionNovelFile");
 const productionScriptFields = document.getElementById("productionScriptFields");
 const productionClipFields = document.getElementById("productionClipFields");
 const productionTitleInput = document.getElementById("productionTitleInput");
@@ -110,7 +96,6 @@ const productionPlatformSelect = document.getElementById("productionPlatformSele
 const productionTargetInput = document.getElementById("productionTargetInput");
 const productionTargetField = document.getElementById("productionTargetField");
 const productionFpsSelect = document.getElementById("productionFpsSelect");
-const productionEngineField = document.getElementById("productionEngineField");
 const productionSubtitleInput = document.getElementById("productionSubtitleInput");
 const productionRefreshButton = document.getElementById("productionRefreshButton");
 const productionPlanButton = document.getElementById("productionPlanButton");
@@ -132,18 +117,13 @@ const serverState = document.getElementById("serverState");
 const runtimeStateLabel = document.getElementById("runtimeStateLabel");
 const gpuStateLabel = document.getElementById("gpuStateLabel");
 const modelStateLabel = document.getElementById("modelStateLabel");
-const clockLabel = document.getElementById("clockLabel");
 
 let activeJobId = null;
 let pollTimer = null;
 let pollInFlightKey = null;
 let pollGeneration = 0;
-let advisorAvailable = false;
 let gapAvailable = false;
-let discoveryAvailable = false;
 let advancedKnowledgeAvailable = false;
-let novelWritingAvailable = false;
-let nativeEnglishReviewAvailable = false;
 let douyinStatusTimer = null;
 let whisperRuntime = null;
 const platformAuthState = {
@@ -153,6 +133,7 @@ const platformAuthState = {
 let platformAuthStatusTimer = null;
 let productionSources = [];
 let productionRuntime = null;
+let productionRuntimeVersion = 0;
 let productionJobId = null;
 
 const gapStatusLabels = {
@@ -181,32 +162,58 @@ function gapActionLabel(value) {
   return gapActionLabels[String(value || "")] || value || "";
 }
 
-navItems.forEach((item) => {
-  item.addEventListener("click", () => {
-    navItems.forEach((button) => button.classList.remove("active"));
-    item.classList.add("active");
-    panels.forEach((panel) => panel.classList.remove("visible"));
-    document.getElementById(item.dataset.panel).classList.add("visible");
-    if (item.dataset.panel === "historyPanel") {
-      loadHistory();
-    }
-    if (item.dataset.panel === "gapPanel") {
-      loadGapDashboard();
-    }
-    if (item.dataset.panel === "knowledgePanel") {
-      loadKnowledgeStatus();
-    }
-    if (item.dataset.panel === "discoveryPanel") {
-      loadCreatorDiscovery(false);
-    }
-    if (item.dataset.panel === "productionPanel") {
-      loadProductionWorkspace();
-      if (productionJobId && productionJobId !== "creating") {
-        resumeProductionWatch(productionJobId);
-      }
-    }
+const workspaces = {
+  runPanel: ["内容研究工作台", document.getElementById("workspaceDescription").textContent],
+  reportPanel: ["研究报告", "提出问题，从已建立的知识库中提取证据。"],
+  knowledgePanel: ["知识库", "更新索引、复核创作规则，或检索已学习的内容。"],
+  searchPanel: ["知识库", "按关键词检索已学习的内容。"],
+  gapPanel: ["知识库", "查看哪些能力缺少样本和证据。"],
+  productionPanel: ["视频生产", "选择制作方式，先预览，再导出。"],
+  historyPanel: ["任务管理", "查看执行进度、历史任务和输出文件。"],
+};
+
+function showWorkspace(view, group = view) {
+  navItems.forEach((button) => button.classList.toggle("active", button.dataset.panel === group));
+  document.querySelectorAll("[data-group]").forEach((bar) => {
+    bar.hidden = bar.dataset.group !== group;
+    bar.querySelectorAll("[data-view]").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.dataset.view === view));
+    });
   });
+  panels.forEach((panel) => panel.classList.toggle("visible", panel.id === view));
+  const [title, description] = workspaces[view];
+  document.querySelector(".topbar h1").textContent = title;
+  document.getElementById("workspaceDescription").textContent = description;
+  if (view === "historyPanel") loadHistory();
+  if (view === "gapPanel") loadGapDashboard();
+  if (view === "knowledgePanel") loadKnowledgeStatus();
+  if (view === "productionPanel") {
+    loadProductionWorkspace();
+    if (productionJobId && productionJobId !== "creating") resumeProductionWatch(productionJobId);
+  }
+}
+
+navItems.forEach((item) => item.addEventListener("click", () => showWorkspace(item.dataset.panel)));
+document.querySelectorAll("[data-view]").forEach((item) => {
+  item.addEventListener("click", () => showWorkspace(item.dataset.view, item.closest("[data-group]").dataset.group));
 });
+
+const accessOptions = document.getElementById("accessOptions");
+accessOptions.addEventListener("toggle", () => {
+  if (accessOptions.open) {
+    loadPlatformAuthStatuses();
+    loadDouyinStatus();
+  }
+});
+function showAccessChoices() {
+  captureDurationInput.disabled = !playbackCaptureInput.checked;
+  const login = useSavedLoginInput.checked ? "使用已保存登录" : "默认匿名";
+  const capture = playbackCaptureInput.checked ? "允许录制系统声音" : "不录音";
+  document.getElementById("accessSummary").textContent = login + " · " + capture;
+}
+useSavedLoginInput.addEventListener("change", showAccessChoices);
+playbackCaptureInput.addEventListener("change", showAccessChoices);
+showAccessChoices();
 
 jobForm.addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -216,17 +223,10 @@ jobForm.addEventListener("submit", async (event) => {
     return;
   }
   const mode = new FormData(jobForm).get("mode");
-  const authPlatform = requiredAuthPlatform(source);
-  if (authPlatform && !platformAuthState[authPlatform]?.ready) {
-    const label = authPlatform === "bilibili" ? "B站" : "YouTube";
-    setLog(`${label}任务需要先完成一次网页登录。`);
-    const button = authPlatform === "bilibili" ? bilibiliAuthButton : youtubeAuthButton;
-    button.focus();
-    return;
-  }
   await createJob({
     source,
     mode,
+    use_saved_login: useSavedLoginInput.checked,
     limit: limitInput.value,
     v3: v3Input.checked,
     build_kb: kbInput.checked,
@@ -243,7 +243,33 @@ modeInputs.forEach((input) => {
 updateTaskMode();
 
 productionRefreshButton.addEventListener("click", loadProductionWorkspace);
-productionModeSelect.addEventListener("change", updateProductionMode);
+productionModeSelect.addEventListener("change", () => {
+  updateProductionMode();
+  loadProductionWorkspace();
+});
+productionOutputSelect.addEventListener("change", loadProductionWorkspace);
+productionNovelFile.addEventListener("change", async () => {
+  const file = productionNovelFile.files?.[0];
+  if (!file) return;
+  const hint = document.getElementById("productionNovelFileHint");
+  try {
+    if (file.size > 160000) throw new Error("文件过大，请先选取一个章节或片段（最多 20000 字符）。");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let text;
+    if (bytes[0] === 0xff && bytes[1] === 0xfe) text = new TextDecoder("utf-16le").decode(bytes);
+    else if (bytes[0] === 0xfe && bytes[1] === 0xff) text = new TextDecoder("utf-16be").decode(bytes);
+    else {
+      try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+      catch { text = new TextDecoder("gb18030", { fatal: true }).decode(bytes); }
+    }
+    text = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").trim();
+    if (text.length < 20 || text.length > 20000) throw new Error("正文需要 20–20000 个字符，请选取一个章节或片段。");
+    productionScriptInput.value = text;
+    if (!productionTitleInput.value.trim()) productionTitleInput.value = file.name.replace(/\.(txt|md)$/i, "").slice(0, 100);
+    hint.textContent = `已导入 ${file.name} · ${text.length} 字符；正文不自动改写。`;
+    productionScriptInput.dispatchEvent(new Event("input"));
+  } catch (error) { hint.textContent = error.message; }
+});
 productionScriptInput.addEventListener("input", updateProductionSourceState);
 productionSourceSelect.addEventListener("change", updateProductionSourceState);
 productionPlanButton.addEventListener("click", requestProductionPlan);
@@ -259,7 +285,7 @@ function updateTaskMode() {
     sourceInput.placeholder = "输入B站电影/番剧季页面，或每行一个视频链接/BV号";
     sourceHint.textContent = "综艺、电影、动漫、纪录片及其他B站内容均可学习";
   } else {
-    sourceInput.placeholder = "输入 B站视频/电影/番剧季页面、创作者主页或其他平台视频链接";
+    sourceInput.placeholder = "输入视频链接、BV 号、创作者主页或本地文件路径";
     sourceHint.textContent = "支持单视频、创作者批量、内容作品和本地媒体";
   }
 }
@@ -281,89 +307,8 @@ reportForm.addEventListener("submit", async (event) => {
   });
 });
 
-const novelOperationHints = {
-  concept: "故事设定会先建立故事契约，再给出核心冲突、世界规则和推进引擎。",
-  outline: "长篇大纲会同时规划宏观结构、篇章阶梯，以及成长、关系与谜团账本。",
-  chapter: "章节创作会遵循故事契约、场景转折与章节钩子检查。",
-  continue: "续写会继承原文事实、人物状态和情绪连续性，并制造新的不可逆变化。",
-  rewrite: "改写会保留核心意图，同时增强因果、人物能动性、代价与具体性。",
-  diagnose: "诊断会按 Promise、Causality、Agency、Cost、Payoff 等质量门槛定位问题。",
-  revise: "修订会根据你的目标直接交付可替换原文的新版成品。",
-};
-const novelSourceOperations = new Set(["continue", "rewrite", "diagnose", "revise"]);
-const novelLanguageHints = {
-  "zh-CN": "使用自然简体中文，保持中国网文的节奏与表达，避免翻译腔。",
-  "en-US": "保留中国网文的升级、爽点与钩子，使用母语级美式英语，不做中文句法直译。",
-  "en-GB": "保留中国网文的升级、爽点与钩子，使用母语级英式英语和一致拼写。",
-};
-
-novelOperationInput.addEventListener("change", updateNovelForm);
-novelLanguageInput.addEventListener("change", updateNovelLanguage);
-novelForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const source = novelRequestInput.value.trim();
-  const operation = novelOperationInput.value;
-  const sourceText = novelSourceInput.value.trim();
-  if (!novelWritingAvailable) {
-    setLog("本机 novel-writing Skill 当前不可用，请检查 Skill 状态。");
-    navItems[0].click();
-    return;
-  }
-  if (!source) {
-    novelRequestInput.focus();
-    return;
-  }
-  if (novelSourceOperations.has(operation) && !sourceText) {
-    novelSourceInput.focus();
-    return;
-  }
-  navItems[0].click();
-  await createJob({
-    source,
-    mode: "novel",
-    operation,
-    output_language: novelLanguageInput.value,
-    source_text: sourceText,
-    target_length: novelTargetCharsInput.value,
-    use_corpus_observations: novelCorpusInput.checked,
-    native_english_review: novelLanguageInput.value.startsWith("en-")
-      && nativeEnglishReviewAvailable
-      && novelNativeReviewInput.checked,
-    auto_native_revision: novelLanguageInput.value.startsWith("en-")
-      && nativeEnglishReviewAvailable
-      && novelNativeReviewInput.checked,
-  });
-});
-updateNovelLanguage();
-
-function updateNovelForm() {
-  const operation = novelOperationInput.value;
-  const sourceRequired = novelSourceOperations.has(operation);
-  novelSourceField.hidden = !sourceRequired;
-  novelSourceInput.required = sourceRequired;
-  const languageHint = novelLanguageHints[novelLanguageInput.value] || "";
-  const operationHint = novelOperationHints[operation] || "使用本机 novel-writing Skill 执行任务。";
-  novelFormHint.textContent = `${languageHint} ${operationHint}`;
-}
-
-function updateNovelLanguage() {
-  const english = novelLanguageInput.value.startsWith("en-");
-  novelNativeReviewWrap.hidden = !english;
-  novelTargetLabel.textContent = english ? "目标词数" : "目标字数";
-  if (english && novelTargetCharsInput.value === "3000") {
-    novelTargetCharsInput.value = "1500";
-  } else if (!english && novelTargetCharsInput.value === "1500") {
-    novelTargetCharsInput.value = "3000";
-  }
-  updateNovelForm();
-}
-
 buildKbButton.addEventListener("click", async () => {
   await startSystemJob("/api/kb/build", "知识库任务创建失败。");
-});
-
-buildAdvancedKbButton.addEventListener("click", async () => {
-  await startSystemJob("/api/kb/advanced", "完整知识系统任务创建失败。");
 });
 
 douyinLoginButton.addEventListener("click", startDouyinLogin);
@@ -386,10 +331,6 @@ if (gapRefreshButton) {
   gapRefreshButton.addEventListener("click", loadGapDashboard);
 }
 
-discoveryRefreshButton.addEventListener("click", () => loadCreatorDiscovery(true));
-
-candidateForm.addEventListener("submit", addDiscoveryCandidate);
-
 searchForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   const query = searchInput.value.trim();
@@ -411,152 +352,56 @@ searchForm.addEventListener("submit", async (event) => {
   renderSearchResults(payload.results || []);
 });
 
-advisorForm.addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (!advisorAvailable) {
-    renderServerUpgradeRequired();
-    return;
-  }
-  const target = advisorInput.value.trim();
-  if (!target) {
-    advisorResults.innerHTML = `<div class="empty-state error-state">请先输入想补强的内容方向、候选 UP 类型或具体疑问。</div>`;
-    return;
-  }
-
-  const buttonLabel = advisorSubmitButton.querySelector(".button-label");
-  advisorSubmitButton.disabled = true;
-  buttonLabel.textContent = "分析中...";
-  advisorResults.innerHTML = `<div class="empty-state loading-state">正在读取知识库并调用 AI，通常需要 10 到 60 秒...</div>`;
-
-  try {
-    const response = await fetch("/api/up-advisor", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        target,
-        min_samples: advisorMinSamplesInput.value,
-      }),
-    });
-    const contentType = response.headers.get("content-type") || "";
-    const payload = contentType.includes("application/json")
-      ? await response.json()
-      : { error: await response.text() };
-    if (response.status === 404) {
-      advisorAvailable = false;
-      advisorSubmitButton.disabled = true;
-      throw new Error("当前运行的是旧版后端，不包含 AI 顾问接口。请关闭旧服务后重新启动 Web UI。");
-    }
-    if (!response.ok) {
-      throw new Error(payload.error || `请求失败（HTTP ${response.status}）`);
-    }
-    renderAdvisorResults(payload);
-  } catch (error) {
-    advisorResults.innerHTML = `
-      <div class="empty-state error-state">
-        <strong>分析没有完成</strong>
-        <span>${escapeHtml(error.message || "无法连接本地服务，请确认网页服务仍在运行。")}</span>
-      </div>
-    `;
-  } finally {
-    advisorSubmitButton.disabled = !advisorAvailable;
-    buttonLabel.textContent = "AI 分析";
-  }
-});
-
 async function checkServerCapabilities() {
-  advisorSubmitButton.disabled = true;
   if (gapRefreshButton) gapRefreshButton.disabled = true;
-  discoveryRefreshButton.disabled = true;
-  buildAdvancedKbButton.disabled = true;
   knowledgeBuildButton.disabled = true;
   try {
-    const response = await fetch("/api/health", { cache: "no-store" });
+    const response = await fetch("/api/health?compact=1", { cache: "no-store" });
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}`);
     }
     const payload = await response.json();
     gapAvailable = Boolean(payload.features?.gap_analysis);
-    discoveryAvailable = Boolean(payload.features?.creator_discovery);
     advancedKnowledgeAvailable = Boolean(payload.features?.advanced_knowledge);
-    renderNovelSkillStatus(payload.local_skills?.["novel-writing"] || {});
-    renderEnglishReviewStatus(payload.english_review || {});
+    const enhanced = Boolean(payload.features?.v3_nlp || payload.features?.scene_detection);
+    v3Input.disabled = !enhanced;
+    v3Input.checked = enhanced;
+    const hint = document.getElementById("analysisExtrasHint");
+    hint.hidden = enhanced && Boolean(payload.whisper);
+    hint.textContent = payload.whisper
+      ? "基础分析可用。增强分析需安装 requirements/research-ml.txt。"
+      : "未安装语音识别。可直接下载或分析带字幕的视频；转录请先安装 requirements.txt。";
+    if (!payload.features?.playback_capture) {
+      playbackCaptureInput.disabled = true;
+      playbackCaptureInput.checked = false;
+      showAccessChoices();
+      document.getElementById("captureHint").textContent =
+        "播放采集需 Windows、requirements/acquisition.txt 和已启用的采集设置。";
+    }
+    document.getElementById("knowledgeExtrasHint").hidden = advancedKnowledgeAvailable;
     whisperRuntime = payload.whisper || null;
     if (gapRefreshButton) gapRefreshButton.disabled = !gapAvailable;
-    discoveryRefreshButton.disabled = !discoveryAvailable;
-    buildAdvancedKbButton.disabled = !advancedKnowledgeAvailable;
     knowledgeBuildButton.disabled = !advancedKnowledgeAvailable;
-    if (!payload.features?.up_advisor) {
-      throw new Error("缺少 UP 决策能力");
-    }
-    advisorAvailable = true;
-    advisorSubmitButton.disabled = false;
-    const model = payload.llm?.configured ? payload.llm.model : "AI未配置";
-    const runtimeLabel = whisperRuntime?.device === "cuda"
+    const model = payload.llm?.configured ? payload.llm.model : "本地规则";
+    const runtimeLabel = !whisperRuntime ? "未安装" : whisperRuntime.device === "cuda"
       ? `GPU ${whisperRuntime.gpu_name || "CUDA"}`
       : `CPU${whisperRuntime?.reason ? `：${whisperRuntime.reason}` : ""}`;
     serverState.textContent = `本地服务运行中 · ${model} · Whisper ${runtimeLabel}`;
     runtimeStateLabel.textContent = "正常";
-    gpuStateLabel.textContent = whisperRuntime?.device === "cuda"
-      ? `GPU · ${whisperRuntime.compute_type || "CUDA"}`
+    gpuStateLabel.textContent = !whisperRuntime ? "未安装" : whisperRuntime.device === "cuda"
+      ? `GPU/${whisperRuntime.compute_type || "CUDA"}`
       : "CPU";
     modelStateLabel.textContent = model;
-    await Promise.all([loadPlatformAuthStatuses(), loadDouyinStatus()]);
   } catch (error) {
-    advisorAvailable = false;
     gapAvailable = false;
-    discoveryAvailable = false;
     advancedKnowledgeAvailable = false;
-    renderNovelSkillStatus({ available: false, reason: "无法连接本地服务" });
-    renderEnglishReviewStatus({ available: false, reason: "无法连接本地服务" });
     if (gapRefreshButton) gapRefreshButton.disabled = true;
-    discoveryRefreshButton.disabled = true;
-    buildAdvancedKbButton.disabled = true;
     knowledgeBuildButton.disabled = true;
-    advisorSubmitButton.disabled = true;
-    serverState.textContent = "后端版本过旧，需要重启";
+    serverState.textContent = "无法读取本地服务状态，请刷新重试";
     runtimeStateLabel.textContent = "异常";
     gpuStateLabel.textContent = "--";
     modelStateLabel.textContent = "--";
-    renderServerUpgradeRequired();
   }
-}
-
-function renderNovelSkillStatus(skill) {
-  novelWritingAvailable = Boolean(skill.available);
-  novelSubmitButton.disabled = !novelWritingAvailable;
-  novelSkillBadge.className = `novel-skill-badge ${novelWritingAvailable ? "ready" : "error"}`;
-  novelSkillBadge.textContent = novelWritingAvailable ? "SKILL READY" : "SKILL UNAVAILABLE";
-  if (novelWritingAvailable) {
-    const capabilityCount = Array.isArray(skill.capabilities) ? skill.capabilities.length : 0;
-    novelSkillMeta.textContent = `${skill.name || "novel-writing"} · ${capabilityCount} 项能力 · ${skill.fingerprint || "已加载"}`;
-    novelSkillMeta.title = skill.path || "";
-  } else {
-    novelSkillMeta.textContent = skill.reason || "找不到本机 novel-writing Skill";
-    novelSkillMeta.title = skill.path || "";
-  }
-}
-
-function renderEnglishReviewStatus(runtime) {
-  const skillReady = Boolean(runtime.skill?.available);
-  nativeEnglishReviewAvailable = Boolean(runtime.available && skillReady);
-  novelNativeReviewInput.disabled = !nativeEnglishReviewAvailable;
-  const fullyReady = Boolean(
-    nativeEnglishReviewAvailable && runtime.harper?.available && runtime.readability?.available
-  );
-  const state = fullyReady ? "ready" : (nativeEnglishReviewAvailable ? "warning" : "error");
-  novelReviewBadge.className = `novel-skill-badge ${state}`;
-  novelReviewBadge.textContent = fullyReady
-    ? "NATIVE QA READY"
-    : (nativeEnglishReviewAvailable ? "NATIVE QA CORE" : "NATIVE QA UNAVAILABLE");
-  if (!nativeEnglishReviewAvailable) {
-    novelReviewMeta.textContent = runtime.reason || runtime.skill?.reason || "英语质检 Skill 或审稿模型不可用";
-    novelReviewMeta.title = runtime.skill?.path || "";
-    return;
-  }
-  const harper = runtime.harper?.available ? "Harper CLI" : "内置地区检查";
-  const readability = runtime.readability?.available ? "内置可读性 v2" : "可读性不可用";
-  novelReviewMeta.textContent = `${runtime.review_model || "独立审稿模型"} · ${harper} · ${readability}`;
-  novelReviewMeta.title = runtime.skill?.path || "";
 }
 
 async function loadPlatformAuthStatuses() {
@@ -622,7 +467,7 @@ async function checkBilibiliEntitlement() {
     const response = await fetch("/api/bilibili/entitlement", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source }),
+      body: JSON.stringify({ source, use_saved_login: useSavedLoginInput.checked }),
     });
     const payload = await response.json();
     if (!response.ok) throw new Error(payload.error || "权限检测失败");
@@ -692,10 +537,10 @@ function renderPlatformAuthStatus(platform, payload) {
   const access = platform === "bilibili" ? bilibiliAccess : youtubeAccess;
   const message = platform === "bilibili" ? bilibiliAccessMessage : youtubeAccessMessage;
   const button = platform === "bilibili" ? bilibiliAuthButton : youtubeAuthButton;
-  const state = payload.ready ? "ready" : (payload.state || "required");
+  const state = payload.ready ? "ready" : (payload.state || "anonymous");
   const label = platform === "bilibili" ? "B站" : "YouTube";
   access.dataset.state = state;
-  message.textContent = payload.message || "首次使用前需要网页登录";
+  message.textContent = payload.message || "默认匿名抓取公开内容；受阻后再登录验证。";
   button.querySelector("span:last-child").textContent =
     payload.ready ? "重新登录" : (state === "running" ? "等待登录" : `登录${label}`);
   button.disabled = state === "running";
@@ -762,9 +607,9 @@ async function startDouyinLogin() {
 }
 
 function renderDouyinStatus(payload) {
-  const state = payload.ready ? "ready" : (payload.state || "required");
+  const state = payload.ready ? "ready" : (payload.state || "anonymous");
   douyinAccess.dataset.state = state;
-  douyinAccessMessage.textContent = payload.message || "首次使用前需要网页登录";
+  douyinAccessMessage.textContent = payload.message || "默认匿名抓取公开内容；受阻后再登录验证。";
   douyinLoginButton.querySelector("span:last-child").textContent =
     payload.ready ? "重新登录" : (state === "running" ? "等待登录" : "登录抖音");
   douyinLoginButton.disabled = state === "running";
@@ -778,20 +623,12 @@ function renderDouyinStatus(payload) {
   }
 }
 
-function renderServerUpgradeRequired() {
-  advisorResults.innerHTML = `
-    <div class="server-upgrade-state">
-      <strong>当前后端没有加载 AI 顾问功能</strong>
-      <span>这是旧服务进程仍在运行导致的，不是 API Key 失效。</span>
-      <span>关闭原来的命令行窗口，然后重新运行：</span>
-      <code>python web_ui.py --port 7860 --open</code>
-    </div>
-  `;
-}
-
 function productionPayload() {
   return {
+    ai_storyboard: window.productionAI?.storyboard() || null,
     production_mode: productionModeSelect.value,
+    content_mode: productionModeSelect.value === "novel" ? "novel" : "general",
+    output_mode: productionOutputSelect.value,
     video_id: productionSourceSelect.value,
     title: productionTitleInput.value.trim(),
     script: productionScriptInput.value.trim(),
@@ -805,91 +642,120 @@ function productionPayload() {
 }
 
 async function loadProductionWorkspace() {
-  const productionActive = Boolean(productionJobId);
+  const version = ++productionRuntimeVersion;
+  const mode = productionModeSelect.value;
+  const output = productionOutputSelect.value;
+  productionRuntime = null;
+  productionCapcutBadge.hidden = output !== "capcut";
+  productionCapcutBadge.textContent = "CapCut 检测中";
+  productionCapcutBadge.className = "production-runtime-badge";
+  productionFfmpegBadge.textContent = "FFmpeg 检测中";
+  productionGpuBadge.textContent = "编码器检测中";
+  updateProductionSourceState();
   productionRefreshButton.disabled = true;
   try {
     const [sourcesResponse, runtimeResponse] = await Promise.all([
-      fetch("/api/production/sources", { cache: "no-store" }),
-      fetch("/api/production/runtime", { cache: "no-store" }),
+      mode === "clip" ? fetch("/api/production/sources", { cache: "no-store" }) : null,
+      fetch(`/api/production/runtime?mode=${mode}&output_mode=${output}`, { cache: "no-store" }),
     ]);
-    const sourcesPayload = await sourcesResponse.json();
+    const sourcesPayload = sourcesResponse && await sourcesResponse.json();
     const runtime = await runtimeResponse.json();
-    if (!sourcesResponse.ok) {
+    if (version !== productionRuntimeVersion) return;
+    if (sourcesResponse && !sourcesResponse.ok) {
       throw new Error(sourcesPayload.error || "读取研究视频失败。");
     }
     if (!runtimeResponse.ok) {
       throw new Error(runtime.error || "读取视频生产运行时失败。");
     }
-    productionSources = sourcesPayload.sources || [];
-    const previous = productionSourceSelect.value;
-    productionSourceSelect.innerHTML = productionSources.length
-      ? productionSources.map((item) => `
-          <option value="${escapeHtml(item.video_id)}">
-            ${item.source_video_ready && item.subtitle_ready ? "●" : "○"}
-            ${escapeHtml(item.title || item.video_id)}
-          </option>
-        `).join("")
-      : `<option value="">暂无可用研究视频</option>`;
-    if (productionSources.some((item) => item.video_id === previous)) {
-      productionSourceSelect.value = previous;
+    if (sourcesPayload) {
+      productionSources = sourcesPayload.sources || [];
+      const previous = productionSourceSelect.value;
+      productionSourceSelect.innerHTML = productionSources.length
+        ? productionSources.map((item) => `
+            <option value="${escapeHtml(item.video_id)}">
+              ${item.source_video_ready && item.subtitle_ready ? "●" : "○"}
+              ${escapeHtml(item.title || item.video_id)}
+            </option>
+          `).join("")
+        : `<option value="">暂无可用研究视频</option>`;
+      if (productionSources.some((item) => item.video_id === previous)) {
+        productionSourceSelect.value = previous;
+      }
     }
     productionSourceHint.classList.remove("error");
     productionScriptHint.classList.remove("error");
     renderProductionRuntime(runtime);
     updateProductionSourceState();
   } catch (error) {
+    if (version !== productionRuntimeVersion) return;
+    productionFfmpegBadge.textContent = "状态读取失败";
+    productionGpuBadge.textContent = "请刷新状态";
+    productionCapcutBadge.hidden = true;
     productionSourceHint.textContent = error.message || "视频生产状态加载失败。";
     productionSourceHint.classList.add("error");
     productionRuntime = null;
     productionScriptHint.textContent = error.message || "视频生产状态加载失败。";
     productionScriptHint.classList.add("error");
-    updateProductionSourceState();
+    productionRenderButton.disabled = true;
   } finally {
-    productionRefreshButton.disabled = productionActive || Boolean(productionJobId);
+    if (version === productionRuntimeVersion) productionRefreshButton.disabled = Boolean(productionJobId);
   }
 }
 
 function renderProductionRuntime(runtime) {
   productionRuntime = runtime;
-  const ffmpegReady = Boolean(runtime.ffmpeg?.available);
+  const ffmpegReady = Boolean(runtime.ffmpeg?.available && runtime.ffprobe?.available);
   const nvencReady = Boolean(runtime.ffmpeg?.nvenc_validated);
   productionFfmpegBadge.className =
     `production-runtime-badge ${ffmpegReady ? "ready" : "warning"}`;
   productionFfmpegBadge.textContent = ffmpegReady
-    ? "FFmpeg READY"
-    : "FFmpeg UNAVAILABLE";
+    ? "FFmpeg + FFprobe 就绪"
+    : runtime.ffmpeg?.available ? "FFprobe 不可用" : "FFmpeg 不可用";
   productionGpuBadge.className =
     `production-runtime-badge ${nvencReady ? "ready" : "warning"}`;
   productionGpuBadge.textContent = nvencReady
     ? "NVENC VERIFIED"
     : "CPU FALLBACK";
-  const capcutReady = Boolean(runtime.capcut?.available);
+  if (productionCapcutBadge.hidden) return;
+  const capcutReady = Boolean(runtime.capcut?.available && !runtime.capcut.running);
   productionCapcutBadge.className =
     `production-runtime-badge ${capcutReady ? "ready" : "warning"}`;
   productionCapcutBadge.textContent = capcutReady
-    ? "CAPCUT READY"
+    ? "CapCut 草稿就绪"
     : runtime.capcut?.running
-      ? "CLOSE CAPCUT TO BUILD"
-      : "CAPCUT OFFLINE";
-  const scriptRuntime = runtime.script_video || {};
-  const ttsEngine = scriptRuntime.tts?.engine === "windows-sapi-com"
-    ? "WINDOWS SAPI"
-    : "EDGE TTS";
-  productionScriptHint.textContent = scriptRuntime.available
-    ? `${scriptRuntime.visuals?.cover_count || 0} 张蒸馏封面静帧可检索 · ${ttsEngine} READY · CapCut 草稿自动生成 · 无需手动导入素材`
-    : scriptRuntime.capcut?.running
-      ? "请先正常关闭 CapCut，再创建新草稿。"
-      : "文稿工厂运行时不完整，请检查旁白、FFmpeg、FFprobe 和 CapCut。";
+      ? "精剪前请关闭 CapCut"
+      : "CapCut 草稿不可用";
+}
+
+function productionRuntimeReady() {
+  const editor = productionRuntime?.capcut;
+  if (productionOutputSelect.value === "capcut" && (!editor?.available || editor.running)) return false;
+  if (productionModeSelect.value === "clip") {
+    return Boolean(productionRuntime?.ffmpeg?.available && productionRuntime?.ffprobe?.available);
+  }
+  const script = productionRuntime?.script_video;
+  return Boolean(script?.render_available ?? script?.available);
 }
 
 function updateProductionMode() {
-  const scriptMode = productionModeSelect.value === "script";
+  const scriptMode = productionModeSelect.value !== "clip";
+  const novelMode = productionModeSelect.value === "novel";
+  productionNovelFields.hidden = !novelMode;
+  document.getElementById("productionModeHint").textContent = !scriptMode
+    ? "从已分析的视频中选取连续片段，需要本地原片和时间轴字幕。"
+    : novelMode ? "保留原文，搭配单人朗读、阅读字幕与动态背景。"
+                : "匹配研究封面，没有匹配时使用本地背景。";
+  productionOutputSelect.value = "mp4";
+  document.querySelector(".production-ai").hidden = novelMode;
+  if (novelMode) productionRateSelect.value = "+0%";
+  document.querySelector('label[for="productionTitleInput"]').textContent = novelMode ? "小说 / 章节标题（可选）" : "视频标题（可选）";
+  document.querySelector('label[for="productionScriptInput"]').textContent = novelMode ? "小说正文（保留对白和标点）" : "旁白文稿";
+  productionScriptInput.placeholder = novelMode ? "粘贴自写或有权使用的小说正文。程序会分段配音、生成阅读字幕和轻微运动的氛围背景，直接导出 MP4。" : "输入至少 20 个字符的旁白文稿。";
   productionScriptFields.hidden = !scriptMode;
   productionClipFields.hidden = scriptMode;
   const subtitleField = productionSubtitleInput.closest("label");
   subtitleField.hidden = scriptMode;
   productionTargetField.hidden = scriptMode;
-  productionEngineField.hidden = scriptMode;
   productionScriptInput.disabled = !scriptMode;
   productionScriptInput.required = scriptMode;
   productionTitleInput.disabled = !scriptMode;
@@ -899,7 +765,9 @@ function updateProductionMode() {
   productionSourceSelect.required = !scriptMode;
   productionTargetInput.disabled = scriptMode;
   productionSubtitleInput.disabled = scriptMode;
-  productionPlanPreview.innerHTML = scriptMode
+  productionPlanPreview.innerHTML = novelMode
+    ? `<div class="empty-state">输入正文后预览口播方案。小说模式使用程序生成的阅读背景，不从研究封面中配图；实际时长以配音为准。</div>`
+    : scriptMode
     ? `<div class="empty-state">输入文稿后可预览粗分镜；正式任务会以 TTS 真实时长重新生成。</div>`
     : `<div class="empty-state">选择研究视频后生成计划；所有保留区间、评分依据和字幕重排都会写入 JSON。</div>`;
   productionPlanMeta.textContent = "尚未生成";
@@ -908,44 +776,58 @@ function updateProductionMode() {
 
 function updateProductionSourceState() {
   const productionActive = Boolean(productionJobId);
+  window.productionAI?.sync(productionActive);
+  productionOutputSelect.disabled = productionActive;
+  productionNovelFile.disabled = productionActive;
   productionModeSelect.disabled = productionActive;
   productionRefreshButton.disabled = productionActive;
   productionScriptInput.readOnly = productionActive;
   productionTitleInput.readOnly = productionActive;
   productionVoiceSelect.disabled = productionActive
-    || productionModeSelect.value !== "script";
+    || productionModeSelect.value === "clip";
   productionRateSelect.disabled = productionActive
-    || productionModeSelect.value !== "script";
+    || productionModeSelect.value === "clip";
   productionSourceSelect.disabled = productionActive
-    || productionModeSelect.value === "script";
+    || productionModeSelect.value !== "clip";
   productionPlatformSelect.disabled = productionActive;
   productionFpsSelect.disabled = productionActive;
   productionTargetInput.disabled = productionActive
-    || productionModeSelect.value === "script";
+    || productionModeSelect.value !== "clip";
   productionSubtitleInput.disabled = productionActive
-    || productionModeSelect.value === "script";
+    || productionModeSelect.value !== "clip";
   if (!productionActive) {
     productionScriptInput.readOnly = false;
     productionTitleInput.readOnly = false;
   }
-  if (productionModeSelect.value === "script") {
+  const novelMode = productionModeSelect.value === "novel";
+  productionPlanButton.querySelector("span:last-child").textContent = productionModeSelect.value === "clip" ? "预览剪辑计划" : "预览分镜计划";
+  productionRenderButton.querySelector("span:last-child").textContent = productionOutputSelect.value === "mp4"
+    ? (novelMode ? "生成小说口播 MP4" : "导出 MP4 视频") : "生成 MP4 与 CapCut 草稿";
+  if (productionModeSelect.value !== "clip") {
     const length = productionScriptInput.value.trim().length;
     const ready = length >= 20;
-    const runtimeReady = Boolean(productionRuntime?.script_video?.available);
+    const runtimeReady = productionRuntimeReady();
     const runtimeFailed = productionScriptHint.classList.contains("error");
     if (runtimeFailed) {
       // Preserve the actionable workspace loading error until a refresh succeeds.
     } else if (!ready) {
       productionScriptHint.textContent = `还需要 ${Math.max(0, 20 - length)} 个字符才能开始。`;
     } else if (!runtimeReady) {
-      productionScriptHint.textContent = productionRuntime?.capcut?.running
-        ? `${length} 个字符 · 请先正常关闭 CapCut，再创建新草稿。`
-        : `${length} 个字符 · 可预览分镜；旁白、渲染或 CapCut 运行时尚未就绪。`;
+      const editor = productionRuntime?.capcut;
+      const reason = !productionRuntime ? "正在检查导出环境"
+        : productionOutputSelect.value === "capcut" && (!editor?.available || editor.running)
+          ? (editor?.running ? "精剪前请关闭 CapCut，或切回直接导出 MP4" : "草稿环境不可用，可切回直接导出 MP4")
+          : "可预览方案；请检查配音、FFmpeg 和 FFprobe";
+      productionScriptHint.textContent = `${length} 个字符 · ${reason}。`;
     } else {
-      productionScriptHint.textContent = `${length} 个字符 · 可生成旁白、分镜、独立字幕、预览和 CapCut 草稿`;
+      productionScriptHint.textContent = novelMode ? `${length} 个字符 · 单人分段朗读、中心阅读字幕、独立氛围背景 · ${productionOutputSelect.value === "mp4" ? "直接输出 MP4" : "附 CapCut 草稿"}` : `${length} 个字符 · 可生成旁白、分镜、字幕和所选交付文件`;
     }
     productionPlanButton.disabled = !ready || productionActive;
     productionRenderButton.disabled = !ready || !runtimeReady || productionActive;
+    return;
+  }
+  if (productionSourceHint.classList.contains("error")) {
+    productionRenderButton.disabled = true;
     return;
   }
   const source = productionSources.find(
@@ -960,10 +842,12 @@ function updateProductionSourceState() {
   const status = [];
   status.push(source.source_video_ready ? "源视频就绪" : "缺少本地源视频");
   status.push(source.subtitle_ready ? "时间轴字幕就绪" : "缺少有效时间轴字幕");
-  if (productionRuntime?.capcut?.running) {
-    status.push("请先关闭 CapCut");
-  } else if (!productionRuntime?.capcut?.available) {
-    status.push("CapCut 草稿环境不可用");
+  if (!productionRuntime) {
+    status.push("正在检查导出环境");
+  } else if (!productionRuntime.ffmpeg?.available || !productionRuntime.ffprobe?.available) {
+    status.push("请检查 FFmpeg 和 FFprobe");
+  } else if (productionOutputSelect.value === "capcut" && !productionRuntimeReady()) {
+    status.push(productionRuntime.capcut?.running ? "请先关闭 CapCut" : "草稿环境不可用，可切回直接导出 MP4");
   }
   if (source.duration_seconds) {
     status.push(`原片 ${formatDuration(source.duration_seconds)}`);
@@ -971,16 +855,12 @@ function updateProductionSourceState() {
   productionSourceHint.textContent = `${source.video_id} · ${status.join(" · ")}`;
   const ready = source.source_video_ready && source.subtitle_ready;
   productionPlanButton.disabled = !ready || productionActive;
-  productionRenderButton.disabled = !ready
-    || !productionRuntime?.capcut?.available
-    || !productionRuntime?.ffmpeg?.available
-    || !productionRuntime?.ffprobe?.available
-    || productionActive;
+  productionRenderButton.disabled = !ready || !productionRuntimeReady() || productionActive;
 }
 
 async function requestProductionPlan() {
   const payload = productionPayload();
-  const scriptMode = payload.production_mode === "script";
+  const scriptMode = payload.production_mode !== "clip";
   if (productionJobId
       || (scriptMode ? payload.script.length < 20 : !payload.video_id)) return;
   productionPlanButton.disabled = true;
@@ -1011,6 +891,16 @@ async function requestProductionPlan() {
 }
 
 function renderProductionPlan(plan, capabilityPlan = null) {
+  if (plan.strategy === "novel_narration") {
+    productionPlanMeta.textContent = "小说口播 · 单人朗读 · 程序生成背景";
+    productionPlanPreview.innerHTML = `<div class="production-plan-summary">
+      <div class="production-plan-metric"><span>${plan.preview ? "预估" : "实际"}时长</span><strong>${Math.round(plan.output_duration_seconds)}s</strong></div>
+      <div class="production-plan-metric"><span>字幕</span><strong>中心阅读</strong></div>
+      <div class="production-plan-metric"><span>画面</span><strong>轻微推近</strong></div>
+      <div class="production-plan-metric"><span>素材来源</span><strong>程序生成</strong></div></div>
+      <section class="production-capability-guidance"><strong>${escapeHtml(plan.title)}</strong><p>完整朗读正文，不调用研究封面、不自动改写情节。长文分段配音，已完成分段可重试复用。实际时长以旁白为准。</p><p>${escapeHtml((plan.scenes?.[0]?.script_excerpt || "").slice(0, 420))}</p></section>`;
+    return;
+  }
   const segments = plan.segments || [];
   if (plan.strategy === "distilled_rules_narrated_storyboard") {
     const scenes = plan.scenes || [];
@@ -1169,7 +1059,7 @@ function renderCapabilityProposal(plan) {
 async function startProductionJob(event) {
   event.preventDefault();
   const payload = productionPayload();
-  const scriptMode = payload.production_mode === "script";
+  const scriptMode = payload.production_mode !== "clip";
   if ((scriptMode ? payload.script.length < 20 : !payload.video_id)
       || productionRenderButton.disabled) return;
   productionJobId = "creating";
@@ -1218,7 +1108,8 @@ function setProductionProgress(value, stage = "") {
 }
 
 function renderProductionJob(job) {
-  const isProduction = ["video_production", "script_video"].includes(
+  window.productionAI?.onJob(job);
+  const isProduction = ["video_production", "script_video", "ai_video"].includes(
     job.payload?.mode,
   );
   if (!isProduction) {
@@ -1307,6 +1198,11 @@ async function createJob(payload) {
     setLog(job.error || "任务创建失败。");
     return;
   }
+  // This is a per-task choice, not a persistent login default.
+  if ("use_saved_login" in payload) {
+    useSavedLoginInput.checked = false;
+    showAccessChoices();
+  }
   watchJob(job.id);
 }
 
@@ -1346,7 +1242,7 @@ async function pollJob(jobId = activeJobId, generation = pollGeneration) {
     if (["done", "failed", "cancelled"].includes(job.status)) {
       clearInterval(pollTimer);
       startButton.disabled = false;
-      if (["video_production", "script_video"].includes(job.payload?.mode)) {
+      if (["video_production", "script_video", "ai_video"].includes(job.payload?.mode)) {
         if (productionJobId === job.id) productionJobId = null;
         productionCancelButton.hidden = true;
         updateProductionSourceState();
@@ -1377,6 +1273,15 @@ function renderJob(job) {
   renderWhisperProgress(job);
   setTimeline(job.stage || "");
   setLog((job.logs || []).join("\n\n"));
+  const accessStatus = document.getElementById("accessIssueStatus");
+  const issues = [job.result?.access_issue, ...(job.result?.access_issues || [])].filter(Boolean);
+  if (issues.length) {
+    accessStatus.textContent = [...new Set(issues.map(issue => issue.message))].join("\n");
+    accessStatus.hidden = false;
+    accessOptions.open = true;
+  } else if (["queued", "running"].includes(job.status)) {
+    accessStatus.hidden = true;
+  }
   if (job.status === "failed") {
     resultMeta.textContent = "任务失败";
     resultList.classList.remove("empty");
@@ -1390,29 +1295,24 @@ function renderJob(job) {
   if (job.status === "done" && job.result) {
     renderFiles(job.result.files || []);
     const summary = [];
+    if (job.result.type === "bilibili_download") {
+      const downloaded = job.result.downloaded || [];
+      const skipped = job.result.skipped || [];
+      const failures = job.result.failures || [];
+      summary.push(`下载 ${downloaded.length} · 跳过 ${skipped.length} · 失败 ${failures.length}`);
+      const details = [
+        `保存目录：${job.result.destination}`,
+        ...downloaded.map(path => `已下载：${path}`),
+        ...skipped.map(path => `已存在：${path}`),
+        ...failures.map(item => `失败：${item.source} — ${item.error}`),
+      ];
+      setLog(`${(job.logs || []).join("\n\n")}\n\n${details.join("\n")}`);
+    }
     if (job.result.type === "report") summary.push("V4报告");
-    if (job.result.capcut_draft_path) summary.push("CapCut 草稿就绪");
+    if (job.result.export_status === "mp4_ready") summary.push(job.result.content_mode === "novel" ? "小说口播 MP4" : "MP4 视频");
+    else if (job.result.capcut_draft_path) summary.push("MP4 与 CapCut 草稿就绪");
     else if (job.result.type === "video_production") summary.push("自动成片");
     if (job.result.type === "advanced_knowledge") summary.push("知识系统已更新");
-    if (job.result.type === "novel_writing") {
-      summary.push(job.result.operation_label || "小说创作");
-      summary.push(job.result.output_language_label || "简体中文");
-      summary.push(`${job.result.output_length || job.result.output_chars || 0} ${job.result.length_unit || "字"}`);
-      if (job.result.skill?.fingerprint) {
-        summary.push(`Skill ${job.result.skill.fingerprint}`);
-      }
-      if (job.result.native_review) {
-        const review = job.result.native_review;
-        const decisionLabels = {
-          "native-ready": "母语级通过",
-          revise: "建议再修订",
-          rewrite: "建议重写",
-        };
-        summary.push(`英语质检 ${review.score}/100`);
-        summary.push(decisionLabels[review.decision] || review.decision);
-        if (review.revised) summary.push("已自动修订并复检");
-      }
-    }
     if (job.result.success_count !== undefined) summary.push(`成功 ${job.result.success_count}`);
     if (job.result.failure_count !== undefined) summary.push(`失败 ${job.result.failure_count}`);
     if (job.result.learning_status === "complete") {
@@ -1598,7 +1498,7 @@ async function loadHistory() {
     .reverse()
     .find((job) => (
       ["queued", "running"].includes(job.status)
-      && ["video_production", "script_video"].includes(job.payload?.mode)
+      && ["video_production", "script_video", "ai_video"].includes(job.payload?.mode)
     ));
   if (activeProductionJob) {
     if (!productionJobId) {
@@ -1636,7 +1536,7 @@ async function loadHistory() {
     item.addEventListener("click", () => {
       const selectedJob = jobs.find((job) => job.id === item.dataset.jobId);
       watchJob(item.dataset.jobId);
-      const targetPanel = ["video_production", "script_video"].includes(
+      const targetPanel = ["video_production", "script_video", "ai_video"].includes(
         selectedJob?.payload?.mode,
       )
         ? "productionPanel"
@@ -1778,7 +1678,6 @@ function renderKnowledgeStatus(payload) {
     creator: "创作者知识库",
     templates: "模板库",
     gap: "能力缺口",
-    discovery: "创作者发现",
     project: "项目整合报告",
   };
   const dependencyLabels = {
@@ -1823,350 +1722,6 @@ function renderKnowledgeStatus(payload) {
   `;
 }
 
-async function loadCreatorDiscovery(rebuild) {
-  if (!discoveryAvailable) {
-    discoveryDashboard.innerHTML = `<div class="empty-state">当前后端未加载创作者发现模块，请重启本地服务。</div>`;
-    return;
-  }
-  discoveryRefreshButton.disabled = true;
-  discoveryDashboard.innerHTML = `<div class="empty-state loading-state">正在读取能力缺口并生成候选池...</div>`;
-  const ability = discoveryAbilityInput.value.trim();
-  try {
-    const endpoint = rebuild
-      ? "/api/creator-discovery/rebuild"
-      : `/api/creator-discovery${ability ? `?ability=${encodeURIComponent(ability)}` : ""}`;
-    const response = await fetch(endpoint, {
-      method: rebuild ? "POST" : "GET",
-      headers: rebuild ? { "Content-Type": "application/json" } : undefined,
-      body: rebuild ? JSON.stringify({ ability }) : undefined,
-      cache: "no-store",
-    });
-    const payload = await response.json();
-    if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
-    renderCreatorDiscovery(payload);
-  } catch (error) {
-    discoveryDashboard.innerHTML = `<div class="empty-state error-state">${escapeHtml(error.message || "创作者发现失败")}</div>`;
-    discoveryMeta.textContent = "创作者发现失败";
-  } finally {
-    discoveryRefreshButton.disabled = false;
-  }
-}
-
-function renderCreatorDiscovery(payload) {
-  const gaps = payload.ability_gap || [];
-  const candidates = payload.creator_candidates || [];
-  const plans = payload.search_plan || [];
-  const pending = candidates.filter((item) => item.status === "pending_review");
-  const waiting = candidates.filter((item) => ["approved", "waiting_analyze"].includes(item.status));
-  const platforms = new Set(candidates.map((item) => item.platform).filter(Boolean));
-  discoveryMeta.textContent = `${payload.generated_at || "最新"} · ${candidates.length} 个候选 · AI未调用`;
-  discoveryDashboard.innerHTML = `
-    <div class="discovery-metrics">
-      ${renderGapMetric("缺口能力", gaps.length, "项待补强")}
-      ${renderGapMetric("候选池", candidates.length, "位候选")}
-      ${renderGapMetric("待审核", pending.length, "位候选")}
-      ${renderGapMetric("待分析", waiting.length, "位候选")}
-    </div>
-    <div class="discovery-columns">
-      <section class="discovery-block">
-        <h3>能力与搜索计划</h3>
-        <div class="discovery-gap-list">
-          ${gaps.map((item) => {
-            const plan = plans.find((value) => value.ability === item.ability_key) || {};
-            const platformRows = plan.platforms || [];
-            const keywords = [...new Set(platformRows.flatMap((row) => (row.keywords || []).map((value) => value.keyword)))];
-            return `
-              <article class="discovery-gap-item">
-                <div>
-                  <strong>${escapeHtml(item.ability_name || item.ability_key)}</strong>
-                  <span>缺口 ${escapeHtml(item.gap)} · 优秀创作者 ${escapeHtml(item.current_excellent_creator_count)}/${escapeHtml(item.target_creator_count)}</span>
-                </div>
-                <p>${platformRows.map((row) => escapeHtml(row.platform)).join(" · ") || "暂无平台建议"}</p>
-                <small>${keywords.slice(0, 8).map(escapeHtml).join("、") || "暂无关键词"}</small>
-              </article>
-            `;
-          }).join("") || `<div class="empty-state">当前没有需要发现的能力。</div>`}
-        </div>
-      </section>
-      <section class="discovery-block">
-        <h3>平台覆盖</h3>
-        <div class="component-grid">
-          ${[...platforms].map((platform) => `
-            <div class="component-item ready">
-              <span>${escapeHtml(platform)}</span>
-              <strong>${candidates.filter((item) => item.platform === platform).length}</strong>
-            </div>
-          `).join("") || `<div class="empty-state">暂无平台数据。</div>`}
-        </div>
-      </section>
-    </div>
-    <section class="discovery-block">
-      <h3>候选创作者</h3>
-      <div class="candidate-list">
-        ${candidates.slice(0, 60).map(renderDiscoveryCandidate).join("") || `<div class="empty-state">暂无候选创作者。</div>`}
-      </div>
-    </section>
-  `;
-  discoveryDashboard.querySelectorAll("[data-candidate-action]").forEach((button) => {
-    button.addEventListener("click", () => handleCandidateAction(button.dataset.candidateAction, button.dataset.candidateId));
-  });
-}
-
-function renderDiscoveryCandidate(item) {
-  const statusLabels = {
-    pending_review: "待审核",
-    approved: "已批准",
-    waiting_analyze: "等待分析",
-    analyzing: "分析中",
-    analyzed: "已分析",
-    failed: "分析失败",
-    rejected: "已拒绝",
-  };
-  let action = "";
-  if (item.status === "pending_review") {
-    action = `<button class="compact-button" type="button" data-candidate-action="approve" data-candidate-id="${escapeHtml(item.candidate_id)}">批准</button>`;
-  } else if (["approved", "waiting_analyze", "failed"].includes(item.status)) {
-    const ready = candidateHasAnalyzableSource(item);
-    const batch = (item.platform === "bilibili"
-      && (!item.source_url || item.source_url.includes("space.bilibili.com")))
-      || (item.platform === "youtube" && isYoutubeChannelUrl(item.source_url));
-    const label = ready ? (batch ? "分析10条" : "分析视频") : "缺视频链接";
-    action = ready
-      ? `<button class="compact-button primary" type="button" data-candidate-action="analyze" data-candidate-id="${escapeHtml(item.candidate_id)}">${label}</button>`
-      : `<button class="compact-button" type="button" disabled title="请用上方表单补充该候选人的公开视频链接">${label}</button>`;
-  }
-  return `
-    <article class="candidate-item">
-      <div class="candidate-main">
-        <strong>${escapeHtml(item.creator_name)}</strong>
-        <span>${escapeHtml(item.platform)} · ${escapeHtml(item.ability)} · 置信度 ${escapeHtml(item.confidence)}</span>
-        <small>${escapeHtml(item.recommend_reason || item.category || "")}</small>
-      </div>
-      <span class="candidate-status">${escapeHtml(statusLabels[item.status] || item.status)}</span>
-      ${action}
-    </article>
-  `;
-}
-
-function candidateHasAnalyzableSource(item) {
-  const source = String(item.source_url || "").trim();
-  if (item.platform === "bilibili") return Boolean(source || item.creator_name);
-  if (item.platform === "youtube") {
-    return /(?:youtube\.com\/(?:watch|shorts|live)|youtu\.be\/)/i.test(source)
-      || isYoutubeChannelUrl(source);
-  }
-  if (item.platform === "douyin") {
-    return /(?:douyin\.com\/video\/\d+|v\.douyin\.com\/)/i.test(source);
-  }
-  if (item.platform === "xiaohongshu") {
-    return /(?:xiaohongshu\.com\/(?:explore|discovery\/item)\/|xhslink\.com\/)/i.test(source);
-  }
-  return false;
-}
-
-function isYoutubeChannelUrl(source) {
-  return /youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)/i.test(String(source || ""));
-}
-
-async function addDiscoveryCandidate(event) {
-  event.preventDefault();
-  const platform = candidatePlatformInput.value;
-  const sourceUrl = candidateUrlInput.value.trim();
-  if (platform !== "bilibili" && !sourceUrl) {
-    discoveryMeta.textContent = "YouTube、抖音和小红书候选人需要填写公开视频链接后才能分析。";
-    candidateUrlInput.focus();
-    return;
-  }
-  const response = await fetch("/api/creator-discovery/candidates", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      creator_name: candidateNameInput.value.trim(),
-      platform,
-      ability: candidateAbilityInput.value.trim(),
-      source_url: sourceUrl,
-      recommend_source: "manual_web",
-      recommend_reason: "通过本地工作台手动加入候选池。",
-    }),
-  });
-  const payload = await response.json();
-  if (!response.ok) {
-    discoveryMeta.textContent = payload.error || "候选人添加失败";
-    return;
-  }
-  candidateForm.reset();
-  await loadCreatorDiscovery(false);
-}
-
-async function handleCandidateAction(action, candidateId) {
-  const endpoint = action === "approve"
-    ? "/api/creator-discovery/approve"
-    : "/api/creator-discovery/start-analysis";
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ candidate_id: candidateId, limit: 10, v3: true, build_kb: true }),
-  });
-  const payload = await response.json();
-  if (!response.ok) {
-    discoveryMeta.textContent = payload.error || "候选人操作失败";
-    return;
-  }
-  if (payload.job) {
-    navItems[0].click();
-    watchJob(payload.job.id);
-    return;
-  }
-  await loadCreatorDiscovery(false);
-}
-
-function renderAdvisorResults(payload) {
-  const current = payload.current_state || {};
-  const target = payload.target_profile || {};
-  const recommendations = payload.recommendations || [];
-  const plan = payload.crawl_plan || [];
-  const checklist = payload.candidate_checklist || [];
-  const questions = payload.decision_questions || [];
-  const seeds = payload.seed_search_queries || [];
-  const files = payload.files || [];
-  const ai = payload.ai_analysis || {};
-
-  advisorResults.innerHTML = `
-    ${renderAiAnalysis(ai)}
-
-    <div class="advisor-summary">
-      <div>
-        <span class="metric-value">${escapeHtml(current.video_count || 0)}</span>
-        <span class="metric-label">视频样本</span>
-      </div>
-      <div>
-        <span class="metric-value">${escapeHtml(current.creator_count || 0)}</span>
-        <span class="metric-label">创作者画像</span>
-      </div>
-      <div>
-        <span class="metric-value">${escapeHtml(current.template_count || 0)}</span>
-        <span class="metric-label">模板</span>
-      </div>
-    </div>
-
-    <section class="advisor-block">
-      <h3>目标理解</h3>
-      <p>${escapeHtml(target.interpretation || "暂无")}</p>
-      <div class="chip-row">
-        ${(target.matched_positionings || []).map((item) => `<span class="chip">${escapeHtml(item.positioning)} · ${escapeHtml(item.score)}</span>`).join("")}
-      </div>
-    </section>
-
-    <section class="advisor-block">
-      <h3>建议抓取方向</h3>
-      ${recommendations.length ? recommendations.map(renderRecommendation).join("") : `<div class="empty-state">暂无建议。</div>`}
-    </section>
-
-    <section class="advisor-block two-column">
-      <div>
-        <h3>候选判断清单</h3>
-        <ul>${checklist.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
-      </div>
-      <div>
-        <h3>需要确认的问题</h3>
-        <ul>${questions.map((item) => `<li>${escapeHtml(item.question)}<span>${escapeHtml(item.why_it_matters)}</span></li>`).join("")}</ul>
-      </div>
-    </section>
-
-    <section class="advisor-block">
-      <h3>下一批抓取计划</h3>
-      ${plan.map((item) => `
-        <div class="plan-item">
-          <strong>Step ${escapeHtml(item.step)} · ${escapeHtml(item.target_positioning)}</strong>
-          <span>抓取 ${escapeHtml(item.crawl_count)} 条 · ${escapeHtml(item.selection_rule)}</span>
-          <code>${escapeHtml(item.command_hint)}</code>
-        </div>
-      `).join("")}
-    </section>
-
-    <section class="advisor-block">
-      <h3>搜索种子</h3>
-      <div class="chip-row">${seeds.map((item) => `<span class="chip">${escapeHtml(item)}</span>`).join("")}</div>
-    </section>
-
-    ${files.length ? `
-      <section class="advisor-block">
-        <h3>输出文件</h3>
-        <div class="result-list">${files.map((file) => `
-          <a class="file-link" href="${file.url}" target="_blank" rel="noreferrer">
-            <span class="file-title">${escapeHtml(file.label)}</span>
-            <span class="file-path">${escapeHtml(file.path)}</span>
-          </a>
-        `).join("")}</div>
-      </section>
-    ` : ""}
-  `;
-}
-
-function renderAiAnalysis(ai) {
-  const used = Boolean(ai.used);
-  const creatorTypes = Array.isArray(ai.recommended_creator_types) ? ai.recommended_creator_types : [];
-  const reasons = Array.isArray(ai.reasons) ? ai.reasons : [];
-  const avoid = Array.isArray(ai.avoid) ? ai.avoid : [];
-  const questions = Array.isArray(ai.next_questions) ? ai.next_questions : [];
-  const statusClass = used ? "success" : "warning";
-  const statusText = used ? `AI 已完成 · ${ai.model || "未知模型"}` : `AI 未调用 · ${ai.model || "未配置模型"}`;
-
-  return `
-    <section class="advisor-block ai-analysis ${statusClass}">
-      <div class="ai-analysis-header">
-        <h3>AI 判断</h3>
-        <span class="ai-status ${statusClass}">${escapeHtml(statusText)}</span>
-      </div>
-      ${used ? `
-        <div class="ai-verdict">
-          <strong>${escapeHtml(ai.judgement || "已完成判断")}</strong>
-          <span>置信度 ${escapeHtml(ai.confidence ?? "-")} / 100</span>
-        </div>
-        <p class="ai-answer">${escapeHtml(ai.answer || "")}</p>
-        ${reasons.length ? `<div><h4>判断依据</h4><ul>${reasons.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></div>` : ""}
-        ${creatorTypes.length ? `
-          <div>
-            <h4>优先寻找的创作者类型</h4>
-            <div class="ai-type-list">${creatorTypes.map(renderAiCreatorType).join("")}</div>
-          </div>
-        ` : ""}
-        ${avoid.length ? `<div><h4>暂不建议</h4><ul>${avoid.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></div>` : ""}
-        ${questions.length ? `<div><h4>下一轮可继续问</h4><ul>${questions.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></div>` : ""}
-      ` : `
-        <p class="ai-answer">${escapeHtml(ai.error || "没有配置可用的 AI 接口，下面显示本地规则建议。")}</p>
-      `}
-    </section>
-  `;
-}
-
-function renderAiCreatorType(item) {
-  return `
-    <article class="ai-type-item">
-      <div>
-        <strong>${escapeHtml(item.positioning || "未命名类型")}</strong>
-        <span>${escapeHtml(item.priority || "中")}优先级 · 建议 ${escapeHtml(item.sample_count || 5)} 条</span>
-      </div>
-      <p>${escapeHtml(item.why || "")}</p>
-      <small>${escapeHtml(item.selection_criteria || "")}</small>
-    </article>
-  `;
-}
-
-function renderRecommendation(item) {
-  return `
-    <div class="recommendation-item">
-      <div>
-        <strong>${escapeHtml(item.positioning || "Unknown")}</strong>
-        <span>${escapeHtml(item.action || "")}</span>
-      </div>
-      <p>${escapeHtml(item.reason || "")}</p>
-      <p>${escapeHtml(item.ideal_candidate || "")}</p>
-      <small>当前 ${escapeHtml(item.current_creator_count || 0)} 个 UP / ${escapeHtml(item.current_video_count || 0)} 条，建议新增 ${escapeHtml(item.recommended_next_videos || 0)} 条。</small>
-    </div>
-  `;
-}
-
 async function loadGapDashboard() {
   if (!gapDashboard) return;
   if (!gapAvailable) {
@@ -2177,7 +1732,7 @@ async function loadGapDashboard() {
   if (gapRefreshButton) gapRefreshButton.disabled = true;
   if (gapMeta) gapMeta.textContent = "正在扫描创作者、视频、能力和模板数据库";
   try {
-    const response = await fetch("/api/gap-analysis", { cache: "no-store" });
+    const response = await fetch("/api/gap-analysis/rebuild", { method: "POST", cache: "no-store" });
     const payload = await response.json();
     if (!response.ok) {
       throw new Error(payload.error || `HTTP ${response.status}`);
@@ -2692,18 +2247,6 @@ function escapeHtml(value) {
     .replaceAll("'", "&#039;");
 }
 
-function updateClock() {
-  clockLabel.textContent = new Intl.DateTimeFormat("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).format(new Date());
-}
-
-updateClock();
-setInterval(updateClock, 1000);
 loadHistory();
 checkServerCapabilities();
-loadProductionWorkspace();
 updateProductionMode();

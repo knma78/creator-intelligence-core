@@ -37,8 +37,8 @@ def _opening_text(transcript: Transcript) -> str:
     if transcript.segments:
         texts = [
             segment.text
-            for segment in transcript.segments
-            if segment.start <= 90 or len("".join(segment.text for segment in transcript.segments[:3])) < 300
+            for index, segment in enumerate(transcript.segments)
+            if segment.start <= 90 or index < 3
         ]
         text = " ".join(texts)
         return text[:600]

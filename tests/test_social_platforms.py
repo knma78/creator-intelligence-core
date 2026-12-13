@@ -16,7 +16,6 @@ from downloader.social import (
     is_xiaohongshu_video_url,
 )
 from downloader.yt_dlp_common import apply_yt_dlp_options
-from intelligence.creator_discovery.services import CreatorDiscoveryService
 from models import Video
 from pipeline.acquire import acquire_video
 from webapp.server import _resolve_mode
@@ -132,36 +131,11 @@ class SocialDownloaderTests(unittest.TestCase):
             cache_dir=Path(self.temp_dir.name) / "cache",
             logs_dir=Path(self.temp_dir.name) / "logs",
             douyin_cookie_file=str(platform_cookie),
+            acquisition_use_login=True,
             yt_dlp_cookie_file=str(generic_cookie),
         )
         options = apply_yt_dlp_options({}, settings, "douyin")
         self.assertEqual(options["cookiefile"], str(platform_cookie))
-
-
-class DiscoveryRoutingTests(unittest.TestCase):
-    def test_douyin_candidate_accepts_creator_profile(self) -> None:
-        request = CreatorDiscoveryService._build_analysis_request(
-            {
-                "platform": "douyin",
-                "creator_name": "示例作者",
-                "source_url": "https://www.douyin.com/user/example",
-                "ability": "hook",
-            }
-        )
-        self.assertTrue(request["ready"])
-        self.assertEqual(request["mode"], "up")
-
-    def test_social_candidate_uses_video_mode(self) -> None:
-        request = CreatorDiscoveryService._build_analysis_request(
-            {
-                "platform": "xiaohongshu",
-                "creator_name": "示例作者",
-                "source_url": "https://xhslink.com/a/AbC123",
-                "ability": "visual",
-            }
-        )
-        self.assertTrue(request["ready"])
-        self.assertEqual(request["mode"], "video")
 
 
 if __name__ == "__main__":

@@ -208,19 +208,14 @@ class FeatureBoundaryTests(unittest.TestCase):
         register_feature_job_modes(registry, services)
         self.assertEqual(
             set(registry.modes()),
-            {"novel", "video_production", "script_video"},
+            {"video_production", "script_video", "ai_video"},
         )
 
-    def test_feature_domains_do_not_import_each_other(self) -> None:
-        novel = (self.root / "features" / "novel" / "jobs.py").read_text(
-            encoding="utf-8"
-        )
-        video = (
-            self.root / "features" / "video_production" / "jobs.py"
-        ).read_text(encoding="utf-8")
-        self.assertNotIn("features.video_production", novel)
-        self.assertNotIn("pipeline.novel_writing", video)
-        self.assertNotIn("features.novel", video)
+    def test_video_production_has_no_writing_skill_dependency(self) -> None:
+        for name in ("jobs.py", "ai.py"):
+            video = (self.root / "features" / "video_production" / name).read_text(encoding="utf-8")
+            self.assertNotIn("pipeline.novel_writing", video)
+            self.assertNotIn("features.novel", video)
 
     def test_refactored_monoliths_stay_within_line_budgets(self) -> None:
         budgets = {
@@ -257,25 +252,22 @@ class FeatureBoundaryTests(unittest.TestCase):
 
 
 class RequirementsBoundaryTests(unittest.TestCase):
-    def test_complete_install_composes_named_dependency_groups(self) -> None:
+    def test_standard_and_full_install_are_separate(self) -> None:
         root = Path(__file__).resolve().parents[1]
-        entries = {
-            line.strip()
-            for line in (root / "requirements.txt").read_text(
-                encoding="utf-8"
-            ).splitlines()
-            if line.strip() and not line.lstrip().startswith("#")
-        }
 
-        self.assertEqual(
-            entries,
-            {
-                "-r requirements/core.txt",
-                "-r requirements/acquisition.txt",
-                "-r requirements/research-ml.txt",
-                "-r requirements/gpu-windows.txt",
-            },
-        )
+        def entries(path):
+            return {line.strip() for line in (root / path).read_text(encoding="utf-8").splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")}
+
+        standard = entries("requirements.txt")
+        self.assertIn("-r requirements/download.txt", standard)
+        self.assertTrue(any(line.startswith("faster-whisper") for line in standard))
+        self.assertFalse(any("gpu-windows" in line or "research-ml" in line for line in standard))
+        self.assertEqual(entries("requirements/full.txt"), {
+            "-r acquisition.txt", "-r research-ml.txt", "-r gpu-windows.txt",
+        })
+        self.assertIn("-r ../requirements.txt", entries("requirements/research-ml.txt"))
+        self.assertIn("-r download.txt", entries("requirements/acquisition.txt"))
 
     def test_heavy_and_platform_dependencies_stay_out_of_core(self) -> None:
         root = Path(__file__).resolve().parents[1]
@@ -283,7 +275,7 @@ class RequirementsBoundaryTests(unittest.TestCase):
             encoding="utf-8"
         ).lower()
         acquisition = (
-            root / "requirements" / "acquisition.txt"
+            root / "requirements" / "download.txt"
         ).read_text(encoding="utf-8").lower()
         research = (
             root / "requirements" / "research-ml.txt"
@@ -295,7 +287,11 @@ class RequirementsBoundaryTests(unittest.TestCase):
         self.assertNotIn("open-clip-torch", core)
         self.assertNotIn("chromadb", core)
         self.assertNotIn("nvidia-cublas", core)
-        self.assertIn("yt-dlp", acquisition)
+        media = (root / "requirements" / "media.txt").read_text(encoding="utf-8").lower()
+        self.assertIn("-r media.txt", acquisition)
+        self.assertIn("yt-dlp", media)
+        self.assertNotIn("faster-whisper", acquisition + media)
+        self.assertNotIn("-r core.txt", media)
         self.assertIn("open-clip-torch", research)
         self.assertIn("nvidia-cublas", gpu)
 

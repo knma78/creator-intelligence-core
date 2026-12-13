@@ -29,6 +29,7 @@ class DouyinAdapterTests(unittest.TestCase):
             cache_dir=root / "cache",
             logs_dir=root / "logs",
             douyin_adapter_root=str(adapter_root),
+            acquisition_use_login=True,
         )
         cookie_path = self.settings.douyin_cache_dir / "cookies.json"
         cookie_path.parent.mkdir(parents=True)

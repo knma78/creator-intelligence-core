@@ -14,6 +14,7 @@ from downloader.bilibili_common import (
     apply_yt_dlp_auth_options,
     humanize_bilibili_error,
     is_transient_bilibili_error,
+    is_safe_bilibili_url,
 )
 from infrastructure.atomic_io import atomic_write_json
 from infrastructure.cancellation import (
@@ -40,7 +41,8 @@ class BilibiliCollection:
 
 
 def is_bilibili_collection_url(value: str) -> bool:
-    return bool(BILIBILI_COLLECTION_RE.search(str(value).strip()))
+    value = str(value).strip()
+    return is_safe_bilibili_url(value) and bool(BILIBILI_COLLECTION_RE.search(value))
 
 
 class BilibiliCollectionCrawler:
@@ -116,6 +118,8 @@ class BilibiliCollectionCrawler:
         source: str,
         limit: int,
     ) -> dict[str, Any]:
+        if not is_bilibili_collection_url(source):
+            raise ValueError("B站内容季必须使用官方 HTTPS 地址。")
         try:
             import yt_dlp
         except ImportError as exc:
@@ -175,7 +179,7 @@ class BilibiliCollectionCrawler:
                     "https://www.bilibili.com/bangumi/play/"
                     f"ep{entry_id}"
                 )
-            if not source_url.startswith(("http://", "https://")):
+            if not is_safe_bilibili_url(source_url):
                 continue
             if source_url in seen:
                 continue

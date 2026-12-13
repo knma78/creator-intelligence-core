@@ -9,13 +9,13 @@ def register_feature_job_modes(
 ) -> None:
     """Compose optional domains without exposing them to the Web dispatcher."""
 
-    from features.novel.jobs import build_novel_job_handler
     from features.video_production.jobs import (
         build_script_video_job_handler,
         build_video_production_job_handler,
     )
 
-    registry.register("novel", build_novel_job_handler(services))
+    from features.video_production.ai import build_ai_video_job_handler
+    registry.register("ai_video", build_ai_video_job_handler(services))
     registry.register(
         "video_production",
         build_video_production_job_handler(services),

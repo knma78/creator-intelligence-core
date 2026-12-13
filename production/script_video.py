@@ -116,8 +116,17 @@ def preview_script_video_plan(
     *,
     title: str = "",
     settings: Settings = SETTINGS,
+    ai_storyboard: dict[str, Any] | None = None,
+    content_mode: str = "general",
 ) -> dict[str, Any]:
     clean_script = _validate_script(script)
+    if content_mode not in {"general", "novel"}:
+        raise ValueError("不支持的文稿类型。")
+    if content_mode == "novel":
+        from production.novel_video import clean_novel_text, novel_storyboard
+        clean_script = clean_novel_text(script)
+        return novel_storyboard(clean_script, duration=max(8.0, _display_units(clean_script)/4.8),
+                                title=title, preview=True)
     template = derive_rough_template(settings)
     estimated_seconds = max(8.0, _display_units(clean_script) / 4.2)
     return _build_storyboard(
@@ -127,6 +136,7 @@ def preview_script_video_plan(
         template=template,
         settings=settings,
         preview=True,
+        ai_storyboard=ai_storyboard,
     )
 
 
@@ -141,8 +151,19 @@ def run_script_video_pipeline(
     cancel_requested: Callable[[], bool] | None = None,
     progress_callback: Callable[[str, int, str], None] | None = None,
     settings: Settings = SETTINGS,
+    ai_storyboard: dict[str, Any] | None = None,
+    content_mode: str = "general",
 ) -> dict[str, Any]:
     clean_script = _validate_script(script)
+    novel_mode = content_mode == "novel"
+    if content_mode not in {"general", "novel"}:
+        raise ValueError("不支持的文稿类型。")
+    if novel_mode:
+        from production.novel_video import clean_novel_text
+        clean_script = clean_novel_text(script)
+    if ai_storyboard is not None:
+        from production.ai_video import validate_ai_draft
+        ai_storyboard = validate_ai_draft(ai_storyboard, script=clean_script)
     selected_profile = profile or RenderProfile(
         width=1080,
         height=1920,
@@ -161,13 +182,18 @@ def run_script_video_pipeline(
         clean_script,
     )
     template_path = work_dir / "template.json"
-    template = derive_rough_template(settings)
+    if novel_mode:
+        from production.novel_video import novel_template
+        atomic_write_text(work_dir / "original_script.txt", script)
+        template = novel_template()
+    else:
+        template = derive_rough_template(settings)
     atomic_write_json(template_path, template)
     _progress(
         progress_callback,
         "制作规则",
         10,
-        "已从现有蒸馏数据生成粗剪模板。",
+        "使用小说口播模板，保留正文并生成独立阅读背景。" if novel_mode else "已从现有蒸馏数据生成粗剪模板。",
     )
     raise_if_cancelled(cancel_requested)
 
@@ -175,9 +201,10 @@ def run_script_video_pipeline(
     vtt_path = work_dir / "narration.vtt"
     tts_record_path = work_dir / "tts.json"
     signature = hashlib.sha256(
-        f"{voice}\0{tts_rate}\0{clean_script}".encode("utf-8")
+        f"{content_mode}\0{voice}\0{tts_rate}\0{clean_script}".encode("utf-8")
     ).hexdigest()
     cached_tts = _read_json(tts_record_path)
+    tts_engine = str(cached_tts.get("engine") or "unknown")
     if not _valid_tts_cache(
         cached_tts,
         signature=signature,
@@ -193,45 +220,19 @@ def run_script_video_pipeline(
             18,
             "正在生成旁白与原始时间轴。",
         )
-        tts_engine = "edge-tts"
-        try:
-            _run_edge_tts(
-                settings=settings,
-                script_path=script_path,
-                narration_path=narration_path,
-                vtt_path=vtt_path,
-                voice=voice,
-                rate=tts_rate,
-                cancel_requested=cancel_requested,
-                progress_callback=progress_callback,
-            )
-        except JobCancelledError:
-            raise
-        except RuntimeError:
-            _progress(
-                progress_callback,
-                "旁白回退",
-                22,
-                "Edge TTS 暂时不可用，自动切换 Windows 本地中文语音。",
-            )
-            tts_engine = "windows-sapi"
-            _run_windows_sapi_tts(
-                script_path=script_path,
-                wav_path=work_dir / "narration.sapi.wav",
-                output_path=narration_path,
-                rate=tts_rate,
-                settings=settings,
-                cancel_requested=cancel_requested,
-                progress_callback=progress_callback,
-            )
-            fallback_duration = _media_duration(
-                narration_path,
-                settings.ffprobe_path,
-            )
-            write_vtt(
-                estimate_caption_cues(clean_script, fallback_duration),
-                vtt_path,
-            )
+        def synthesize(text_path, audio_path, subtitle_path, force_local=False):
+            from dataclasses import replace
+            selected_settings = replace(settings, edge_tts_path=None) if force_local else settings
+            return _synthesize_tts(text_path, audio_path, subtitle_path, settings=selected_settings,
+                                   voice=voice, rate=tts_rate, cancel_requested=cancel_requested,
+                                   progress_callback=progress_callback, edge_timeout=60 if novel_mode else None)
+        if novel_mode:
+            from production.novel_video import synthesize_novel
+            tts_engine = synthesize_novel(clean_script, narration_path, vtt_path,
+                                         voice=voice, rate=tts_rate, settings=settings, synthesize=synthesize,
+                                         cancel_requested=cancel_requested, progress_callback=progress_callback)
+        else:
+            tts_engine = synthesize(script_path, narration_path, vtt_path)
         atomic_write_json(
             tts_record_path,
             {
@@ -285,24 +286,27 @@ def run_script_video_pipeline(
     raw_cues = parse_vtt(vtt_path)
     if not raw_cues:
         raise RuntimeError("TTS 未返回有效时间轴，无法生成可审计字幕。")
+    def spoken_text(value):
+        return "".join(character.casefold() for character in value if character.isalnum())
+    if novel_mode and spoken_text(clean_script) != spoken_text("".join(str(cue.get("text") or "") for cue in raw_cues)):
+        raise RuntimeError("小说配音字幕未完整覆盖正文，已停止制作，请检查文本与配音返回内容。")
     cues = semantic_caption_cues(
         raw_cues,
         script=clean_script,
-        max_display_units=34,
+        max_display_units=30 if novel_mode else 34,
         min_duration=0.8,
         max_duration=6.0,
     )
-    # VTT is kept for the CapCut draft (CapCut bridge parses VTT).
-    capcut_subtitle_path = write_vtt(cues, work_dir / "captions_for_capcut.vtt")
+    caption_path = write_vtt(cues, work_dir / "captions.vtt")
     # ASS is used for FFmpeg burn-in so we can control canvas resolution and safe margins.
     ass_subtitle_path = write_ass(
         cues,
         work_dir / "captions.ass",
         width=selected_profile.width,
         height=selected_profile.height,
-        font_size=22,
-        margin_v=70,
-        alignment=2,
+        font_size=max(18, round(selected_profile.width*0.05)) if novel_mode else 22,
+        margin_v=round(selected_profile.height*0.15) if novel_mode else 70,
+        alignment=5 if novel_mode else 2,
     )
     # Also keep SRT for external tooling compatibility.
     srt_subtitle_path = write_srt(cues, work_dir / "captions.srt")
@@ -313,19 +317,19 @@ def run_script_video_pipeline(
         f"旁白 {duration:.1f} 秒，生成 {len(cues)} 条语义对齐字幕。",
     )
 
-    storyboard = _build_storyboard(
-        clean_script,
-        duration_seconds=duration,
-        title=title,
-        template=template,
-        settings=settings,
-        preview=False,
-        cues=raw_cues,
-    )
+    if novel_mode:
+        from production.novel_video import make_novel_background, novel_storyboard
+        background = make_novel_background(work_dir / "novel_atmosphere.png", title=title,
+                                           width=selected_profile.width, height=selected_profile.height)
+        storyboard = novel_storyboard(clean_script, duration=duration, title=title, preview=False, background=background)
+    else:
+        storyboard = _build_storyboard(clean_script, duration_seconds=duration, title=title,
+                                      template=template, settings=settings, preview=False,
+                                      cues=raw_cues, ai_storyboard=ai_storyboard)
     storyboard.update(
         {
             "narration_path": str(narration_path),
-            "subtitle_path": str(capcut_subtitle_path),
+            "subtitle_path": str(caption_path),
             "ass_subtitle_path": str(ass_subtitle_path),
             "srt_subtitle_path": str(srt_subtitle_path),
             "voice": voice,
@@ -371,6 +375,10 @@ def run_script_video_pipeline(
         report_path=qa_path,
         cancel_requested=cancel_requested,
     )
+    if "sapi" in tts_engine:
+        qa_report.setdefault("warnings", []).append("使用 Windows 默认中文旁白；字幕按时长估算，请复核听感与逐句同步。")
+        qa_report["review_required"] = True
+        qa_report["passed"] = False
     rendered_probe = qa_report.get("probe") or {}
     rendered_streams = rendered_probe.get("streams") or []
     video_stream = next(
@@ -420,6 +428,14 @@ def run_script_video_pipeline(
         raise RuntimeError(
             "成片质检失败：" + "；".join(qa_report["blocking_errors"])
         )
+    if novel_mode:
+        atomic_write_text(work_dir / "voice_report.md", "# 小说旁白报告\n\n"
+                          f"- 实际引擎：{tts_engine}\n- 请求音色：{voice}（SAPI 回退不使用此音色）\n"
+                          f"- 请求语速：{tts_rate}\n- 音频时长：{duration:.3f} 秒\n"
+                          f"- 字幕条数：{len(cues)}\n- 单人朗读；保留原文，不自动改写。\n"
+                          "- 分段时间轴见 segments.json，原文见 original_script.txt。\n"
+                          "- 已做响度归一化；自动质检不代替完整观看和听感复核。\n"
+                          + ("- 本地 SAPI 字幕按时长估算，必须复核逐句同步。\n" if "sapi" in tts_engine else ""))
     _progress(
         progress_callback,
         "闭环完成",
@@ -428,6 +444,8 @@ def run_script_video_pipeline(
     )
     return {
         "type": "script_video_production",
+        "content_mode": content_mode,
+        "narration_engine": tts_engine,
         "schema_version": SCRIPT_VIDEO_SCHEMA_VERSION,
         "title": storyboard["title"],
         "duration_seconds": duration,
@@ -439,11 +457,13 @@ def run_script_video_pipeline(
         ),
         "warnings": qa_report.get("warnings") or [],
         "paths": {
+            **({"original_script": work_dir / "original_script.txt", "segments": work_dir / "segments.json",
+                "background": work_dir / "novel_atmosphere.png", "voice_report": work_dir / "voice_report.md"} if novel_mode else {}),
             "script": script_path,
             "template": template_path,
             "narration": narration_path,
             "vtt": vtt_path,
-            "subtitle": capcut_subtitle_path,
+            "subtitle": caption_path,
             "ass_subtitle": ass_subtitle_path,
             "srt_subtitle": srt_subtitle_path,
             "storyboard": storyboard_path,
@@ -465,6 +485,7 @@ def _build_storyboard(
     settings: Settings,
     preview: bool,
     cues: list[dict[str, Any]] | None = None,
+    ai_storyboard: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     defaults = template.get("defaults") or {}
     shot_seconds = float(defaults.get("shot_seconds") or 4.0)
@@ -472,6 +493,12 @@ def _build_storyboard(
         script, duration=duration_seconds, shot_seconds=shot_seconds,
         title=title, settings=settings, cues=cues,
     )
+    if ai_storyboard is not None:
+        from production.ai_layout import apply_ai_layout
+        layout = apply_ai_layout(layout, ai_storyboard, script=script,
+                                 duration=duration_seconds, cues=cues)
+        execution["ai_directed"] = True
+        execution["final_boundaries"] = [item["script_start"] for item in layout] + [len(script)]
     scene_count = len(layout)
     catalog = _cover_catalog(settings, load_analysis=True)
     global_ranked = _rank_assets(script, catalog)
@@ -481,7 +508,9 @@ def _build_storyboard(
     for index, segment in enumerate(layout):
         start, end = segment["start"], segment["end"]
         chunk = segment["script_excerpt"]
-        ranked = _rank_assets(chunk, catalog)
+        direction = segment.get("ai_direction") or {}
+        query = " ".join([chunk, direction.get("visual_goal", ""), *direction.get("keywords", [])])
+        ranked = _rank_assets(query, catalog)
         match_scope = "scene"
         candidates = ranked
         if not candidates and global_ranked:
@@ -511,6 +540,7 @@ def _build_storyboard(
                 "script_start": segment["script_start"],
                 "script_end": segment["script_end"],
                 "capability_decisions": segment["capability_decisions"],
+                "ai_direction": direction or None,
                 "visual": (
                     {
                         "type": "distilled_cover",
@@ -745,6 +775,25 @@ def _process_error_summary(text: str, fallback: str) -> str:
     return message[:320]
 
 
+def _synthesize_tts(script_path, narration_path, vtt_path, *, settings, voice, rate,
+                    cancel_requested=None, progress_callback=None, edge_timeout=None) -> str:
+    try:
+        _run_edge_tts(settings=settings, script_path=script_path, narration_path=narration_path,
+                      vtt_path=vtt_path, voice=voice, rate=rate, cancel_requested=cancel_requested,
+                      progress_callback=progress_callback, timeout_seconds=edge_timeout)
+        return "edge-tts"
+    except JobCancelledError:
+        raise
+    except RuntimeError:
+        _progress(progress_callback, "旁白回退", 22, "在线配音不可用，切换 Windows 默认中文语音；音色可能与所选在线音色不同。")
+        _run_windows_sapi_tts(script_path=script_path, wav_path=narration_path.with_suffix(".sapi.wav"),
+                              output_path=narration_path, rate=rate, settings=settings,
+                              cancel_requested=cancel_requested, progress_callback=progress_callback)
+        duration = _media_duration(narration_path, settings.ffprobe_path)
+        write_vtt(estimate_caption_cues(script_path.read_text(encoding="utf-8-sig"), duration), vtt_path)
+        return "windows-sapi"
+
+
 def _run_edge_tts(
     *,
     settings: Settings,
@@ -755,6 +804,7 @@ def _run_edge_tts(
     rate: str,
     cancel_requested: Callable[[], bool] | None,
     progress_callback: Callable[[str, int, str], None] | None,
+    timeout_seconds: float | None = None,
 ) -> None:
     executable = settings.edge_tts_path
     if not executable or not Path(executable).is_file():
@@ -794,7 +844,7 @@ def _run_edge_tts(
                 command,
                 cancel_requested=cancel_requested,
                 cancel_message="旁白生成已由用户取消。",
-                timeout_seconds=max(
+                timeout_seconds=timeout_seconds or max(
                     180,
                     min(3600, 180 + script_char_count / 3),
                 ),
@@ -1018,7 +1068,27 @@ def _render_storyboard(
     labels: list[str] = []
     for index, scene in enumerate(scenes):
         duration = max(0.2, float(scene["duration_seconds"]))
+        total_frames = max(2, round(duration * profile.fps))
+        motion = str(scene.get("camera_motion") or "").strip().lower()
+        if motion == "2% push-in":
+            motion_filter = (
+                "zoompan="
+                f"z='min(1.0+0.02*on/{total_frames - 1},1.02)':"
+                "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                f"d=1:s={profile.width}x{profile.height}:fps={profile.fps}"
+            )
+        elif motion == "2% lateral drift":
+            motion_filter = (
+                "zoompan=z='1.02':"
+                f"x='(iw-iw/zoom)*on/{total_frames - 1}':"
+                "y='ih/2-(ih/zoom/2)':"
+                f"d=1:s={profile.width}x{profile.height}:fps={profile.fps}"
+            )
+        else:
+            motion_filter = f"fps={profile.fps}"
         path_value = (scene.get("visual") or {}).get("path")
+        if (scene.get("visual") or {}).get("type") == "novel_atmosphere" and (not path_value or not Path(path_value).is_file()):
+            raise FileNotFoundError("小说阅读背景缺失，已停止渲染。")
         if path_value and Path(path_value).is_file():
             # 不在输入侧使用 -t 截断：图片输入按 floor(duration*fps) 产帧会逐镜头
             # 累积缩短视频流，配合 -shortest 会切掉旁白尾部。交给滤镜中的
@@ -1044,7 +1114,7 @@ def _render_storyboard(
                 "force_original_aspect_ratio=decrease,setsar=1"
                 f"[fg{index}];"
                 f"[bg{index}][fg{index}]overlay=(W-w)/2:(H-h)/2:"
-                f"shortest=1,fps={profile.fps},setsar=1,"
+                f"shortest=1,{motion_filter},setsar=1,"
                 f"trim=duration={duration:.3f},setpts=PTS-STARTPTS"
                 f"[v{index}]"
             )
@@ -1061,7 +1131,7 @@ def _render_storyboard(
                 ]
             )
             visual_filters.append(
-                f"[{index}:v]setsar=1,trim=duration={duration:.3f},"
+                f"[{index}:v]setsar=1,{motion_filter},trim=duration={duration:.3f},"
                 f"setpts=PTS-STARTPTS[v{index}]"
             )
         labels.append(f"[v{index}]")
@@ -1106,6 +1176,10 @@ def _render_storyboard(
             "aac",
             "-b:a",
             "192k",
+            "-ar",
+            "48000",
+            "-t",
+            f"{float(storyboard['output_duration_seconds']):.3f}",
             "-shortest",
             "-movflags",
             "+faststart",

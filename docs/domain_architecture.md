@@ -2,9 +2,8 @@
 
 ## 目标
 
-ContentResearch 仍采用单仓库和单机部署，但内容研究、小说创作和视频生产不再由
-Web 服务器直接拼装。单仓库用于共享任务存储、取消、文件访问和配置，不代表各领域
-可以互相直接导入实现。
+主流程包括内容研究、独立下载、知识库、视频生产和任务管理。
+下载任务使用单独的队列和目标目录，不启动分析；视频生产只消费现有文稿或研究素材。
 
 ```text
 Web / CLI app shell
@@ -12,7 +11,6 @@ Web / CLI app shell
 features.api + features.bootstrap
         ↓
 Feature job contract
-   ├── novel
    └── video_production
           ├── script_video
           └── source_editing
@@ -20,9 +18,9 @@ Feature job contract
 
 ## 依赖规则
 
-1. `webapp/server.py` 只能通过 `features.api` 使用小说和视频生产能力。
+1. `webapp/server.py` 通过 `features.api` 使用视频生产能力。
 2. 领域任务统一通过 `FeatureJobServices` 接收进度与文件序列化端口。
-3. `features/novel` 与 `features/video_production` 禁止互相导入。
+3. 文稿口播不依赖独立写作 Skill；AI 文稿只用于通用视频。
 4. 内嵌抖音项目只能由 `downloader/douyin_adapter.py` 调用；核心代码不能依赖其内部模块。
 5. 旧入口可以保留兼容转发，但不能重新承载领域实现。
 

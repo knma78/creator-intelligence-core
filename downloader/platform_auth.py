@@ -52,6 +52,23 @@ def get_platform_auth_status(
     platform: str,
     settings: Settings = SETTINGS,
 ) -> dict[str, Any]:
+    status = _saved_platform_auth_status(platform, settings)
+    if status["state"] not in {"running", "failed"}:
+        if status["ready"]:
+            status["message"] = "已保存登录会话，默认仍匿名抓取；需要时勾选“本次使用已保存登录”。"
+        elif status.get("login_issue"):
+            status["message"] = "默认匿名抓取公开内容。" + status["login_issue"]
+        else:
+            status["message"] = "默认匿名抓取公开内容；受登录或权限限制时再登录。"
+        if not status["ready"]:
+            status["state"] = "anonymous"
+    return {**status, "default_access_mode": "anonymous", "login_in_use": settings.acquisition_use_login}
+
+
+def _saved_platform_auth_status(
+    platform: str,
+    settings: Settings = SETTINGS,
+) -> dict[str, Any]:
     platform = _normalize_platform(platform)
     label = PLATFORM_LABELS[platform]
     runtime = _read_platform_auth_status(platform, settings)
@@ -59,8 +76,9 @@ def get_platform_auth_status(
     for path, source in _cookie_file_candidates(platform, settings):
         if not path.is_file():
             continue
-        cookies = parse_netscape_cookies(path.read_text(encoding="utf-8", errors="ignore"))
-        valid, reason = _validate_cookie_map(platform, cookies)
+        content = path.read_text(encoding="utf-8", errors="ignore")
+        cookies = parse_netscape_cookies(content)
+        valid, reason = _validate_cookie_content(platform, content)
         if valid:
             return {
                 "platform": platform,
@@ -80,7 +98,14 @@ def get_platform_auth_status(
             }
         invalid_reason = reason
     browser_spec = _browser_cookie_spec(platform, settings)
-    if browser_spec:
+    if browser_spec and platform == "bilibili" and runtime.get("state") not in {"running", "failed"}:
+        return {
+            "platform": platform, "label": label, "state": "required", "ready": False,
+            "source": "browser", "cookie_file": None, "cookie_count": None,
+            "missing": sorted(LOGIN_COOKIE_NAMES[platform]), "updated_at": runtime.get("updated_at"),
+            "login_issue": "B站不再直接读取浏览器全部 Cookie；请点击“登录B站”保存平台会话。",
+        }
+    if browser_spec and platform != "bilibili":
         return {
             "platform": platform,
             "label": label,
@@ -122,6 +147,7 @@ def get_platform_auth_status(
         "ready": False,
         "source": None,
         "message": message,
+        "login_issue": message if "invalid_reason" in locals() else None,
         "cookie_file": str(manual_cookie_path(platform, settings)),
         "cookie_count": 0,
         "missing": sorted(LOGIN_COOKIE_NAMES[platform]),
@@ -141,7 +167,7 @@ def import_platform_cookies(
         raise ValueError("Cookie 文件超过 4MB，已拒绝导入。")
 
     cookies = parse_netscape_cookies(content)
-    valid, reason = _validate_cookie_map(platform, cookies)
+    valid, reason = _validate_cookie_content(platform, content)
     if not valid:
         raise ValueError(
             f"这不是有效的 {PLATFORM_LABELS[platform]} 登录 Cookie：{reason}。"
@@ -272,8 +298,8 @@ def resolve_authorized_cookie_file(
     for path, _source in _cookie_file_candidates(platform, settings):
         if not path.is_file():
             continue
-        cookies = parse_netscape_cookies(path.read_text(encoding="utf-8", errors="ignore"))
-        if _validate_cookie_map(platform, cookies)[0]:
+        content = path.read_text(encoding="utf-8", errors="ignore")
+        if _validate_cookie_content(platform, content)[0]:
             return path
     return None
 
@@ -307,16 +333,37 @@ def _validate_cookie_map(
     cookies: dict[str, tuple[str, str]],
 ) -> tuple[bool, str]:
     domains = PLATFORM_DOMAINS[platform]
+    def matches_domain(domain: str) -> bool:
+        normalized = domain.lower().lstrip(".").rstrip(".")
+        return any(normalized == expected or normalized.endswith("." + expected) for expected in domains)
+    if any(not matches_domain(domain) for domain, _value in cookies.values()):
+        return False, "文件包含其他平台的 Cookie，请仅导出当前平台的登录信息"
     platform_cookies = {
         name: value
         for name, (domain, value) in cookies.items()
-        if any(expected in domain for expected in domains)
+        if matches_domain(domain)
     }
     if not platform_cookies:
         return False, "文件中没有对应平台的 Cookie"
     if not (LOGIN_COOKIE_NAMES[platform] & platform_cookies.keys()):
         return False, "文件中没有登录会话标记"
     return True, ""
+
+
+def _validate_cookie_content(platform: str, content: str) -> tuple[bool, str]:
+    """Check every raw cookie, including duplicate names from different domains."""
+    expected = PLATFORM_DOMAINS[platform]
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or (line.startswith("#") and not line.startswith("#HttpOnly_")):
+            continue
+        fields = line.split("\t")
+        if len(fields) < 7:
+            continue
+        domain = fields[0].removeprefix("#HttpOnly_").lower().lstrip(".").rstrip(".")
+        if not any(domain == item or domain.endswith("." + item) for item in expected):
+            return False, "文件包含其他平台的 Cookie，请仅导出当前平台的登录信息"
+    return _validate_cookie_map(platform, parse_netscape_cookies(content))
 
 
 def _cookie_file_candidates(

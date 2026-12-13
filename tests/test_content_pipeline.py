@@ -277,7 +277,6 @@ class ContentWebJobTests(unittest.TestCase):
                 "video_outputs": [],
             }
             with (
-                patch("webapp.server.ensure_platform_authorized"),
                 patch(
                     "webapp.server.run_content_pipeline",
                     return_value=pipeline_result,

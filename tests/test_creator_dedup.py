@@ -306,7 +306,6 @@ class CreatorDeduplicationTests(unittest.TestCase):
             "status_message": "该UP已学习完毕：没有重复下载或分析。",
         }
         with (
-            patch("webapp.server.ensure_platform_authorized"),
             patch(
                 "webapp.server.run_up_pipeline",
                 return_value=pipeline_result,

@@ -1,4 +1,5 @@
 from __future__ import annotations
+from downloader.access_policy import access_issue
 
 import hashlib
 import json
@@ -180,6 +181,7 @@ def _run_content_pipeline(
                     "index": index,
                     "source_url": source_url,
                     "error": str(exc),
+                    "access_issue": access_issue(exc, "bilibili"),
                 }
             )
             progress(
@@ -297,6 +299,7 @@ def _run_content_pipeline(
         "manifest_path": manifest_path,
         "success_count": len(records),
         "failure_count": len(failures),
+        "access_issues": [item["access_issue"] for item in failures if item.get("access_issue")],
         "knowledge_base_path": kb_path,
         "knowledge_base_status": knowledge_base_status,
         "knowledge_base_skipped_reason": knowledge_base_skipped_reason,

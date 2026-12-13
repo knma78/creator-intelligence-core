@@ -99,7 +99,7 @@ def _probe_system_audio_backend_isolated() -> dict[str, Any]:
     command = (
         "import json; "
         "from processor.system_audio import _probe_system_audio_backend_in_process as probe; "
-        "print(json.dumps(probe(), ensure_ascii=False))"
+        "print(json.dumps(probe(), ensure_ascii=True))"
     )
     creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -107,7 +107,10 @@ def _probe_system_audio_backend_isolated() -> dict[str, Any]:
             [sys.executable, "-c", command],
             cwd=str(SETTINGS.base_dir),
             capture_output=True,
-            text=True,
+            # The child may inherit a different Windows code page. JSON is ASCII
+            # so device names round-trip even under python -X utf8.
+            encoding="utf-8",
+            errors="replace",
             timeout=10,
             creationflags=creation_flags,
             check=False,

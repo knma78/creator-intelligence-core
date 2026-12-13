@@ -37,6 +37,12 @@ class _Response:
 
 
 class _Session:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
     def get(self, url, params=None, timeout=20):
         if url.endswith("/nav"):
             return _Response(
@@ -80,6 +86,7 @@ class BilibiliEntitlementTests(unittest.TestCase):
                 cache_dir=root / "cache",
                 logs_dir=root / "logs",
             )
+            session = _Session()
             with (
                 patch(
                     "downloader.bilibili_entitlement.get_platform_auth_status",
@@ -87,12 +94,13 @@ class BilibiliEntitlementTests(unittest.TestCase):
                 ),
                 patch(
                     "downloader.bilibili_entitlement.create_bilibili_session",
-                    return_value=_Session(),
+                    return_value=session,
                 ),
             ):
                 result = BilibiliEntitlementService(settings).assess(
                     "https://www.bilibili.com/bangumi/play/ss123"
                 )
+            self.assertTrue(session.closed)
 
         self.assertEqual(result.account_tier, "年度大会员")
         self.assertEqual(result.content_requirement, "vip")

@@ -8,6 +8,23 @@ from config import SETTINGS
 from pipeline.openclip_backfill import backfill_openclip_from_outputs
 
 
+def test_corrupt_v3_is_not_overwritten(tmp_path: Path) -> None:
+    output = tmp_path / 'output'
+    cache = tmp_path / 'cache'
+    broken = output / 'broken'
+    broken.mkdir(parents=True)
+    original = b'{broken json'
+    (broken / 'v3.json').write_bytes(original)
+    covers = cache / 'covers' / 'broken'
+    covers.mkdir(parents=True)
+    (covers / 'cover.jpg').write_bytes(b'fixture')
+    result = backfill_openclip_from_outputs(replace(SETTINGS, output_dir=output, cache_dir=cache),
+                                            refresh_analytics=False, analyze=lambda *_: {'status': 'ok'})
+    assert (broken / 'v3.json').read_bytes() == original
+    assert result['failed'] == 1
+    assert result['failures'][0]['status'] == 'corrupt'
+
+
 def test_openclip_backfill_updates_only_cover_semantics(tmp_path: Path) -> None:
     output_dir = tmp_path / "output"
     cache_dir = tmp_path / "cache"

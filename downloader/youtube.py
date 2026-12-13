@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from config import SETTINGS, Settings
+from downloader.access_policy import access_issue
 from downloader.yt_dlp_common import apply_yt_dlp_options
 from infrastructure.atomic_io import atomic_write_json
 from infrastructure.cancellation import raise_if_cancelled
@@ -150,6 +151,9 @@ class YoutubeDownloader:
             "quiet": quiet,
             "no_warnings": quiet,
             "noplaylist": True,
+            "socket_timeout": 15,
+            "retries": 1,
+            "extractor_retries": 1,
         }
         return apply_yt_dlp_options(options, self.settings, "youtube")
 
@@ -239,8 +243,9 @@ class YoutubeDownloader:
     @staticmethod
     def _humanize_error(exc: Exception) -> str:
         message = str(exc)
-        if "Sign in to confirm" in message or "not a bot" in message:
-            return "YouTube要求登录验证。请稍后重试，或为yt-dlp配置可用的Cookie。"
+        issue = access_issue(exc, "youtube")
+        if issue:
+            return issue["message"]
         if "ffmpeg" in message.lower():
             return "YouTube音视频合并失败，请检查FFMPEG_PATH配置。"
         return message

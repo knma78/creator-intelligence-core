@@ -811,7 +811,7 @@ def _transcribe_with_openai_whisper(
             "Whisper识别",
             60,
             WhisperProgressMessage(
-                "模型加载完成，正在识别音频。",
+                "模型加载完成，正在识别音频；openai-whisper 暂不支持识别中途立即取消。",
                 phase_percent=None,
                 state="transcribing",
             ),

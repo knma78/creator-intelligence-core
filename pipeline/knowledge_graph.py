@@ -14,7 +14,6 @@ class KnowledgeGraphState(TypedDict, total=False):
     template_library: str
     rule_library: str
     gap_analysis: str
-    discovery_dashboard: str
     project_report: str
     steps: list[str]
     warnings: list[str]
@@ -29,7 +28,7 @@ def run_advanced_knowledge_graph(
     try:
         from langgraph.graph import END, START, StateGraph
     except ImportError as exc:
-        raise RuntimeError("LangGraph is not installed. Install advanced requirements first.") from exc
+        raise RuntimeError("完整更新需要高级研究依赖，请运行 python -m pip install -r requirements/research-ml.txt") from exc
 
     graph = StateGraph(KnowledgeGraphState)
     graph.add_node(
@@ -77,10 +76,6 @@ def run_advanced_knowledge_graph(
         lambda state: _run_step(state, settings, progress_callback, "能力缺口", 84, "正在重新计算能力成熟度和缺口。", _build_gap, cancel_requested),
     )
     graph.add_node(
-        "discovery",
-        lambda state: _run_step(state, settings, progress_callback, "创作者发现", 92, "正在生成平台、关键词和候选创作者计划。", _build_discovery, cancel_requested),
-    )
-    graph.add_node(
         "project",
         lambda state: _run_step(state, settings, progress_callback, "项目报告", 97, "正在汇总完整项目报告。", _build_project, cancel_requested),
     )
@@ -88,8 +83,7 @@ def run_advanced_knowledge_graph(
     graph.add_edge("lexical", "vector")
     graph.add_edge("vector", "creator")
     graph.add_edge("creator", "gap")
-    graph.add_edge("gap", "discovery")
-    graph.add_edge("discovery", "project")
+    graph.add_edge("gap", "project")
     graph.add_edge("project", END)
     return dict(graph.compile().invoke({"steps": [], "warnings": []}))
 
@@ -226,18 +220,6 @@ def _build_gap(
     run_gap_analysis(settings=settings, save=True)
     path = settings.output_dir / "gap_analysis" / "latest.json"
     return {"gap_analysis": str(path), "steps": [*state.get("steps", []), "gap"]}
-
-
-def _build_discovery(
-    state: KnowledgeGraphState,
-    settings: Settings,
-    _cancel_requested: Callable[[], bool] | None,
-) -> KnowledgeGraphState:
-    from intelligence.creator_discovery.api import discover_creator
-
-    discover_creator(settings=settings, save=True)
-    path = settings.output_dir / "creator_discovery" / "dashboard.json"
-    return {"discovery_dashboard": str(path), "steps": [*state.get("steps", []), "discovery"]}
 
 
 def _build_project(

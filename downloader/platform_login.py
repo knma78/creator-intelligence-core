@@ -193,8 +193,9 @@ def _platform_cookie_items(
         cookie
         for cookie in cookies
         if any(
-            expected in str(cookie.get("domain") or "").lower()
+            (domain == expected or domain.endswith("." + expected))
             for expected in domains
+            for domain in [str(cookie.get("domain") or "").lower().lstrip(".").rstrip(".")]
         )
         and cookie.get("name")
     ]

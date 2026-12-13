@@ -118,40 +118,8 @@ def acquire_video_details(
     entitlement: BilibiliEntitlement | None = None
     entitlement_error: Exception | None = None
     manager = get_resource_manager(settings)
-    if platform == "bilibili":
-        try:
-            with manager.lease(
-                ResourceKind.NETWORK_IO,
-                owner="bilibili:entitlement",
-                cancel_requested=cancel_requested,
-            ):
-                entitlement = BilibiliEntitlementService(settings).assess(
-                    source
-                )
-            initial_assessment = entitlement.to_access_assessment()
-            if progress_callback:
-                progress_callback(
-                    "权限预检",
-                    18,
-                    _entitlement_progress_message(entitlement),
-                )
-        except JobCancelledError:
-            raise
-        except Exception as exc:
-            entitlement_error = exc
-            initial_assessment = assess_source_access(
-                source,
-                platform,
-                settings,
-            )
-            if progress_callback:
-                progress_callback(
-                    "权限预检降级",
-                    18,
-                    f"权限预检暂时不可用，将继续尝试普通字幕和媒体采集：{exc}",
-                )
-    else:
-        initial_assessment = assess_source_access(source, platform, settings)
+    # Public media gets an ordinary acquisition attempt before any permission probe.
+    initial_assessment = assess_source_access(source, platform, settings)
     plan = plan_acquisition(initial_assessment)
     try:
         if platform == "local":
@@ -183,6 +151,16 @@ def acquire_video_details(
     except JobCancelledError:
         raise
     except Exception as exc:
+        if platform == "bilibili" and is_media_unavailable_error(exc):
+            try:
+                with manager.lease(ResourceKind.NETWORK_IO, owner="bilibili:entitlement", cancel_requested=cancel_requested):
+                    entitlement = BilibiliEntitlementService(settings).assess(source)
+                if progress_callback:
+                    progress_callback("受阻后权限检测", 22, _entitlement_progress_message(entitlement))
+            except JobCancelledError:
+                raise
+            except Exception as probe_error:
+                entitlement_error = probe_error
         if (
             platform == "bilibili"
             and entitlement is not None
@@ -274,7 +252,10 @@ def assess_source_access(
         )
 
     auth_evidence: dict[str, object] = {}
-    if platform in {"bilibili", "youtube"}:
+    if not settings.acquisition_use_login:
+        login_state = LoginState.NOT_CONFIGURED
+        auth_evidence = {"access_mode": "anonymous", "saved_login_used": False}
+    elif platform in {"bilibili", "youtube"}:
         status = get_platform_auth_status(platform, settings)
         auth_evidence = {
             "state": status.get("state"),

@@ -1,0 +1,4 @@
+# Previous all-in-one install. CapCut integration is still optional.
+-r acquisition.txt
+-r research-ml.txt
+-r gpu-windows.txt

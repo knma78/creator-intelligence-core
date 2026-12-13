@@ -12,6 +12,7 @@ from downloader.bilibili_common import (
     apply_yt_dlp_auth_options,
     humanize_bilibili_error,
     is_transient_bilibili_error,
+    is_safe_bilibili_url,
 )
 from infrastructure.atomic_io import atomic_write_json
 from infrastructure.cancellation import (
@@ -37,11 +38,7 @@ SUBTITLE_LANG_PRIORITY = [
 
 def is_bilibili_url(value: str) -> bool:
     value = value.strip()
-    return (
-        "bilibili.com" in value
-        or "b23.tv" in value
-        or bool(BV_RE.search(value))
-    )
+    return bool(BV_RE.fullmatch(value)) or is_safe_bilibili_url(value)
 
 
 def extract_bv_id(value: str) -> str | None:
@@ -53,6 +50,8 @@ def normalize_bilibili_url(value: str) -> str:
     value = value.strip()
     if BV_RE.fullmatch(value):
         return f"https://www.bilibili.com/video/{value}"
+    if not is_safe_bilibili_url(value):
+        raise ValueError("B站链接必须是官方 HTTPS 地址或 BV 号。")
     return value
 
 

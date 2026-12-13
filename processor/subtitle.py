@@ -112,6 +112,8 @@ def parse_vtt(content: str) -> list[TranscriptSegment]:
         index += 1
         text_lines: list[str] = []
         while index < len(lines) and lines[index].strip():
+            if TIMING_RE.search(lines[index]):
+                break
             text_lines.append(lines[index].strip())
             index += 1
 
@@ -124,7 +126,8 @@ def parse_vtt(content: str) -> list[TranscriptSegment]:
                     text=text,
                 )
             )
-        index += 1
+        if index < len(lines) and not lines[index].strip():
+            index += 1
     return segments
 
 

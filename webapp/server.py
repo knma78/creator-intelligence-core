@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import ipaddress
 import json
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -26,25 +28,24 @@ from downloader.bilibili_collection import is_bilibili_collection_url
 from downloader.bilibili_up import is_bilibili_up_source
 from downloader.douyin_adapter import get_douyin_status, start_douyin_login
 from downloader.platform_auth import (
-    ensure_platform_authorized,
     get_platform_auth_status,
     import_platform_cookies,
     start_platform_login,
 )
+from downloader.access_policy import access_issue
 from downloader.social import detect_social_platform, is_douyin_profile_url
 from downloader.youtube import is_youtube_channel_url, is_youtube_url
 from analyzer.visual_semantics import get_openclip_runtime_status
 from features.api import (
+    VideoAIConfigStore,
+    script_delivery_ready,
+    validate_ai_draft,
     build_auto_edit_plan,
-    get_english_review_runtime_status,
-    get_native_english_review_skill_status,
-    get_novel_writing_skill_status,
-    inspect_ffmpeg_runtime,
+    media_runtime_status,
     list_production_sources,
     preview_script_video_plan,
     production_profile,
     script_video_runtime_status,
-    VideoFactoryAdapter,
 )
 from features.bootstrap import register_feature_job_modes
 from features.contracts import FeatureJobServices
@@ -56,14 +57,6 @@ from processor.system_audio import get_system_audio_status
 from rag.knowledge_base import build_knowledge_base, search_knowledge_base
 from rag.report import generate_research_report
 from rag.vector_store import vector_backend_status
-from exporter.up_advisor import advise_next_up_targets, build_up_advisor_report
-from intelligence.creator_discovery.api import (
-    add_candidate,
-    approve_candidate,
-    discover_creator,
-    finish_analysis,
-    start_analysis,
-)
 from intelligence.gap_analysis.api import get_dashboard as get_gap_dashboard
 from intelligence.gap_analysis.api import run_gap_analysis
 from infrastructure.cancellation import (
@@ -83,7 +76,9 @@ from infrastructure.creator_progress import (
     migrate_legacy_creator_outputs,
 )
 from webapp.job_registry import JobModeRegistry
+from webapp.video_ai import handle_video_ai_request
 from webapp.data_management import guarded_job, handle_data_request, register_data_jobs
+from webapp.bilibili_downloads import DownloadQueue, LEGACY_MODE, SEPARATED, handle_download_request
 from webapp.knowledge_reviews import (
     knowledge_rules as _knowledge_rules,
     record_rule_review as _record_rule_review,
@@ -93,7 +88,7 @@ logger = logging.getLogger(__name__)
 
 WEB_ROOT = Path(__file__).resolve().parent
 STATIC_ROOT = WEB_ROOT / "static"
-APP_VERSION = "2026.08.20-script-video-loop.2"
+APP_VERSION = "2026.12.13-core.1"
 JOB_SCHEMA_VERSION = "1.3"
 SCRIPT_VIDEO_VOICES = {
     "zh-CN-XiaoxiaoNeural",
@@ -112,6 +107,9 @@ class AppState:
         start_workers: bool = False,
     ) -> None:
         self.settings = settings
+        self._download_lock = threading.Lock()
+        self._downloads: DownloadQueue | None = None
+        self.video_ai = VideoAIConfigStore(settings)
         migrated_creator_videos = migrate_legacy_creator_outputs(
             settings.output_dir,
             CreatorProgressStore(settings.creator_progress_database_path),
@@ -141,12 +139,29 @@ class AppState:
         self._capture_stop_lock = threading.Lock()
         self._capture_stop_events: dict[str, threading.Event] = {}
 
+    @property
+    def downloads(self) -> DownloadQueue:
+        with self._download_lock:
+            if self._downloads is None:
+                self._downloads = DownloadQueue(self.settings)
+            return self._downloads
+
     def submit(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload.get("mode") == LEGACY_MODE or payload.get("download_directory"):
+            raise ValueError(SEPARATED)
+        mode = str(payload.get("mode") or "auto")
+        if (mode not in {"auto", "video", "up", "content", "report", "build_kb", "advanced_kb"}
+                and _EXPLICIT_JOB_MODES.resolve(mode) is None):
+            raise ValueError("不支持该任务类型，请刷新工作台后重试。")
+        if mode.strip().lower() == "ai_video" and payload.get("content_mode") == "novel":
+            raise ValueError("小说口播仅支持导入或粘贴已有正文。")
         job = self.jobs.create(payload)
         self.runner.notify()
         return job
 
     def close(self) -> None:
+        if self._downloads is not None:
+            self._downloads.runner.shutdown(wait=True)
         self.runner.shutdown(wait=False)
 
     def capture_stop_requested(self, job_id: str) -> bool:
@@ -235,45 +250,89 @@ def create_handler(state: AppState):
     class Handler(SimpleHTTPRequestHandler):
         server_version = "ContentResearchWeb/1.0"
 
+        def _local_request_allowed(self, *, write: bool = False) -> bool:
+            try:
+                peer = ipaddress.ip_address(self.client_address[0])
+                host = urlparse("http://" + self.headers.get("Host", ""))
+                hostname = (host.hostname or "").lower()
+                allowed_host = hostname == "localhost" or ipaddress.ip_address(hostname).is_loopback
+                if not peer.is_loopback or not allowed_host or host.port != self.server.server_port:
+                    return False
+            except (ValueError, AttributeError):
+                return False
+            if self.headers.get("Sec-Fetch-Site", "").lower() == "cross-site":
+                return False
+            if write:
+                origin = self.headers.get("Origin")
+                if origin:
+                    parsed_origin = urlparse(origin)
+                    if parsed_origin.scheme != "http" or parsed_origin.netloc.lower() != self.headers.get("Host", "").lower():
+                        return False
+                content_type = self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                if content_type != "application/json":
+                    return False
+            return True
+
         def do_GET(self) -> None:
+            if not self._local_request_allowed():
+                self._send_json({"error": "仅允许本机可信来源访问。"}, HTTPStatus.FORBIDDEN)
+                return
             parsed = urlparse(self.path)
+            if handle_download_request(self, state, parsed.path, "GET"):
+                return
+            if handle_video_ai_request(self, state, parsed, "GET"):
+                return
             if handle_data_request(self, state, parsed, "GET"):
                 return
             if parsed.path == "/":
                 self._serve_static_file(STATIC_ROOT / "index.html")
                 return
             if parsed.path == "/api/health":
+                # The workbench only needs local capability flags. Detailed checks can
+                # initialize torch or query platform login state, so keep them opt-in here.
+                engine = state.settings.whisper_engine.lower().replace("_", "-")
+                asr_module = "faster_whisper" if engine == "faster-whisper" else "whisper"
+                asr_installed = importlib.util.find_spec(asr_module) is not None
+                features = {
+                    "gap_analysis": True,
+                    "advanced_knowledge": importlib.util.find_spec("langgraph") is not None,
+                    "youtube": True,
+                    "douyin": True,
+                    "xiaohongshu": True,
+                    "bilibili_content_works": True,
+                    "bilibili_collections": True,
+                    "bilibili_download_workspace": True,
+                    "v3_nlp": importlib.util.find_spec("spacy") is not None,
+                    "scene_detection": importlib.util.find_spec("scenedetect") is not None,
+                    "persistent_jobs": True,
+                    "job_cancellation": True,
+                    "structured_analytics": importlib.util.find_spec("duckdb") is not None,
+                    "acquisition_contract": True,
+                    "resource_scheduler": True,
+                    "bilibili_entitlement": True,
+                    "playback_capture": (os.name == "nt" and state.settings.playback_capture_enabled
+                                         and importlib.util.find_spec("pyaudiowpatch") is not None),
+                    "video_production": True,
+                    "video_production_cancellation": True,
+                    "automatic_edit_plan": True,
+                    "script_video_production": True,
+                    "ai_video_authoring": True,
+                    "novel_video": True,
+                }
+                payload = {
+                    "ok": True,
+                    "version": APP_VERSION,
+                    "api_schema_version": JOB_SCHEMA_VERSION,
+                    "features": features,
+                    "llm": {"configured": bool(state.settings.llm_api_key), "model": state.settings.llm_model},
+                    "whisper": get_whisper_runtime_status(state.settings) if asr_installed else None,
+                }
+                if parse_qs(parsed.query).get("compact") == ["1"]:
+                    self._send_json(payload)
+                    return
                 self._send_json(
                     {
-                        "ok": True,
-                        "version": APP_VERSION,
-                        "api_schema_version": JOB_SCHEMA_VERSION,
-                        "features": {
-                            "up_advisor": True,
-                            "gap_analysis": True,
-                            "creator_discovery": True,
-                            "advanced_knowledge": True,
-                            "youtube": True,
-                            "douyin": True,
-                            "xiaohongshu": True,
-                            "bilibili_content_works": True,
-                            "bilibili_collections": True,
-                            "v3_nlp": True,
-                            "scene_detection": True,
-                            "persistent_jobs": True,
-                            "job_cancellation": True,
-                            "structured_analytics": True,
-                            "acquisition_contract": True,
-                            "resource_scheduler": True,
-                            "bilibili_entitlement": True,
-                            "playback_capture": True,
-                            "video_production": True,
-                            "video_production_cancellation": True,
-                            "automatic_edit_plan": True,
-                            "script_video_production": True,
-                            "novel_writing": True,
-                            "native_english_review": True,
-                        },
+                        **payload,
                         "job_queue": {
                             "storage": "sqlite",
                             "database_path": str(
@@ -326,49 +385,12 @@ def create_handler(state: AppState):
                                 ),
                             },
                         },
-                        "llm": {
-                            "configured": bool(state.settings.llm_api_key),
-                            "model": state.settings.llm_model,
-                        },
-                        "whisper": get_whisper_runtime_status(state.settings),
                         "openclip": get_openclip_runtime_status(
                             state.settings
                         ),
                         "playback_capture": get_system_audio_status(
                             state.settings
                         ),
-                        "local_skills": {
-                            "novel-writing": get_novel_writing_skill_status(
-                                state.settings.novel_writing_skill_path
-                            ),
-                            "native-english-fiction-review": (
-                                get_native_english_review_skill_status(
-                                    state.settings.native_english_review_skill_path
-                                )
-                            ),
-                        },
-                        "english_review": get_english_review_runtime_status(
-                            state.settings
-                        ),
-                        "script_video": script_video_runtime_status(
-                            state.settings
-                        ),
-                    }
-                )
-                return
-            if parsed.path == "/api/skills":
-                self._send_json(
-                    {
-                        "skills": {
-                            "novel-writing": get_novel_writing_skill_status(
-                                state.settings.novel_writing_skill_path
-                            ),
-                            "native-english-fiction-review": (
-                                get_native_english_review_skill_status(
-                                    state.settings.native_english_review_skill_path
-                                )
-                            ),
-                        }
                     }
                 )
                 return
@@ -415,24 +437,22 @@ def create_handler(state: AppState):
                 )
                 return
             if parsed.path == "/api/production/runtime":
-                self._send_json(
-                    {
-                        "ffmpeg": inspect_ffmpeg_runtime(
-                            state.settings.video_ffmpeg_path,
-                            validate_nvenc=True,
-                        ),
-                        "ffprobe_path": state.settings.ffprobe_path,
-                        "production_directory": str(
-                            state.settings.video_production_dir
-                        ),
-                        "video_factory": VideoFactoryAdapter(
-                            settings=state.settings
-                        ).inspect(),
-                        "script_video": script_video_runtime_status(
-                            state.settings
-                        ),
-                    }
+                params = parse_qs(parsed.query)
+                clip = params.get("mode") == ["clip"]
+                probe = media_runtime_status if clip else script_video_runtime_status
+                runtime = probe(
+                    state.settings,
+                    include_capcut=params.get("output_mode") == ["capcut"],
+                    validate_nvenc=True,
                 )
+                self._send_json({
+                    "ffmpeg": runtime["ffmpeg"],
+                    "ffprobe": runtime["ffprobe"],
+                    "ffprobe_path": state.settings.ffprobe_path,
+                    "production_directory": str(state.settings.video_production_dir),
+                    "script_video": None if clip else runtime,
+                    **({"capcut": runtime["capcut"]} if "capcut" in runtime else {}),
+                })
                 return
             if parsed.path == "/api/knowledge/status":
                 self._send_json(_knowledge_status(state.settings))
@@ -449,18 +469,9 @@ def create_handler(state: AppState):
                     get_analytics_summary(state.settings)
                 )
                 return
-            if parsed.path == "/api/creator-discovery":
-                params = parse_qs(parsed.query)
-                ability = str(params.get("ability", [""])[0]).strip() or None
-                try:
-                    self._send_json(discover_creator(ability=ability, settings=state.settings, save=False))
-                except Exception as exc:
-                    logger.exception("Creator discovery failed")
-                    self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
-                return
             if parsed.path == "/api/gap-analysis":
                 try:
-                    self._send_json(run_gap_analysis(state.settings, save=True))
+                    self._send_json(run_gap_analysis(state.settings, save=False))
                 except Exception as exc:
                     logger.exception("Gap analysis failed")
                     self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
@@ -501,8 +512,25 @@ def create_handler(state: AppState):
                 return
             self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
+        def do_HEAD(self) -> None:
+            # Do not inherit SimpleHTTPRequestHandler's filesystem handler.
+            self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+
         def do_POST(self) -> None:
+            if not self._local_request_allowed(write=True):
+                self._send_json({"error": "请求来源或内容类型不受支持。"}, HTTPStatus.FORBIDDEN)
+                return
+            try:
+                self._dispatch_post()
+            except (TypeError, ValueError, UnicodeDecodeError) as exc:
+                self._send_json({"error": f"请求参数无效：{exc}"}, HTTPStatus.BAD_REQUEST)
+
+        def _dispatch_post(self) -> None:
             parsed = urlparse(self.path)
+            if handle_download_request(self, state, parsed.path, "POST"):
+                return
+            if handle_video_ai_request(self, state, parsed, "POST"):
+                return
             if handle_data_request(self, state, parsed, "POST"):
                 return
             if parsed.path == "/api/knowledge/rules/review":
@@ -588,7 +616,7 @@ def create_handler(state: AppState):
                         owner="web:bilibili_entitlement",
                     ):
                         entitlement = BilibiliEntitlementService(
-                            state.settings
+                            replace(state.settings, acquisition_use_login=payload.get("use_saved_login") is True)
                         ).assess(source, probe_media=True)
                     self._send_json(entitlement.to_dict())
                 except ValueError as exc:
@@ -719,7 +747,9 @@ def create_handler(state: AppState):
                 script = str(payload.get("script") or "").strip()
                 title = str(payload.get("title") or "").strip()
                 try:
-                    plan = preview_script_video_plan(script, title=title, settings=state.settings)
+                    plan = preview_script_video_plan(script, title=title, settings=state.settings,
+                                                     ai_storyboard=payload.get("ai_storyboard"),
+                                                     content_mode=str(payload.get("content_mode") or "general"))
                     self._send_json(
                         {
                             "plan": plan,
@@ -739,7 +769,9 @@ def create_handler(state: AppState):
                     )
                 return
             if parsed.path == "/api/production/render":
-                payload = self._read_json()
+                payload = self._read_json_object()
+                if payload is None:
+                    return
                 video_id = str(payload.get("video_id") or "").strip()
                 if not video_id:
                     self._send_json(
@@ -747,30 +779,38 @@ def create_handler(state: AppState):
                         HTTPStatus.BAD_REQUEST,
                     )
                     return
-                runtime = script_video_runtime_status(state.settings)
-                if not (
-                    runtime.get("capcut", {}).get("available")
-                    and runtime.get("ffmpeg", {}).get("available")
-                    and runtime.get("ffprobe", {}).get("available")
-                ):
-                    self._send_json(
-                        {
-                            "error": "CapCut 草稿运行时或 FFmpeg 质检环境不可用；请检查运行状态，并在生成前正常关闭 CapCut。",
-                            "runtime": runtime,
-                        },
-                        HTTPStatus.SERVICE_UNAVAILABLE,
+                try:
+                    fps = int(payload.get("fps", 30))
+                    platform = str(payload.get("platform") or "douyin").strip().lower()
+                    duration = float(payload.get("target_seconds", 60))
+                    if fps not in SCRIPT_VIDEO_FPS or not math.isfinite(duration) or duration <= 0:
+                        raise ValueError("帧率或目标时长无效。")
+                    production_profile(platform, fps).validate()
+                except (TypeError, ValueError) as exc:
+                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                    return
+                output_mode = str(payload.get("output_mode") or "mp4")
+                if output_mode not in {"mp4", "capcut"}:
+                    self._send_json({"error": "不支持的交付方式。"}, HTTPStatus.BAD_REQUEST)
+                    return
+                runtime = media_runtime_status(
+                    state.settings, include_capcut=output_mode == "capcut"
+                )
+                if not script_delivery_ready(runtime, output_mode):
+                    message = (
+                        "请检查 CapCut 草稿环境并正常关闭 CapCut，或改为直接导出 MP4。"
+                        if runtime["available"] else "请检查 FFmpeg 和 FFprobe 是否可用。"
                     )
+                    self._send_json({"error": message, "runtime": runtime}, HTTPStatus.SERVICE_UNAVAILABLE)
                     return
                 job_payload = {
                     "source": video_id,
                     "mode": "video_production",
                     "video_id": video_id,
-                    "target_seconds": payload.get(
-                        "target_seconds",
-                        60,
-                    ),
-                    "platform": payload.get("platform", "douyin"),
-                    "fps": payload.get("fps", 30),
+                    "output_mode": output_mode,
+                    "target_seconds": duration,
+                    "platform": platform,
+                    "fps": fps,
                     "burn_subtitles": bool(
                         payload.get("burn_subtitles", True)
                     ),
@@ -802,11 +842,20 @@ def create_handler(state: AppState):
                         HTTPStatus.BAD_REQUEST,
                     )
                     return
-                runtime = script_video_runtime_status(state.settings)
-                if not runtime.get("available"):
+                content_mode = str(payload.get("content_mode") or "general")
+                output_mode = str(payload.get("output_mode") or "mp4")
+                if content_mode not in {"general", "novel"} or output_mode not in {"mp4", "capcut"}:
+                    self._send_json({"error": "不支持的内容类型或交付方式。"}, HTTPStatus.BAD_REQUEST)
+                    return
+                runtime = script_video_runtime_status(
+                    state.settings, include_capcut=output_mode == "capcut"
+                )
+                if not script_delivery_ready(runtime, output_mode):
                     self._send_json(
                         {
-                            "error": "文稿视频工厂运行时不可用，请检查旁白、FFmpeg、FFprobe 与 CapCut；生成草稿前需要先正常关闭 CapCut。",
+                            "error": ("请检查 CapCut 草稿环境并正常关闭 CapCut，或改为直接导出 MP4。"
+                                      if script_delivery_ready(runtime, "mp4")
+                                      else "请检查配音、FFmpeg 和 FFprobe 是否可用。"),
                             "runtime": runtime,
                         },
                         HTTPStatus.SERVICE_UNAVAILABLE,
@@ -839,6 +888,8 @@ def create_handler(state: AppState):
                     return
                 job_payload = {
                     "source": str(payload.get("title") or "文稿自动成片"),
+                    "content_mode": content_mode,
+                    "output_mode": output_mode,
                     "mode": "script_video",
                     "script": script,
                     "title": str(payload.get("title") or "").strip()[:200],
@@ -847,6 +898,12 @@ def create_handler(state: AppState):
                     "voice": voice,
                     "tts_rate": tts_rate,
                 }
+                if payload.get("ai_storyboard") is not None:
+                    try:
+                        job_payload["ai_storyboard"] = validate_ai_draft(payload["ai_storyboard"], script=script)
+                    except ValueError as exc:
+                        self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                        return
                 try:
                     job = state.submit(job_payload)
                 except JobQueueFullError as exc:
@@ -901,100 +958,6 @@ def create_handler(state: AppState):
                     logger.exception("Gap analysis failed")
                     self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
-            if parsed.path == "/api/creator-discovery/rebuild":
-                payload = self._read_json()
-                ability = str(payload.get("ability") or "").strip() or None
-                try:
-                    self._send_json(discover_creator(ability=ability, settings=state.settings, save=True))
-                except Exception as exc:
-                    logger.exception("Creator discovery failed")
-                    self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
-                return
-            if parsed.path == "/api/creator-discovery/candidates":
-                try:
-                    self._send_json(add_candidate(self._read_json(), settings=state.settings), HTTPStatus.CREATED)
-                except ValueError as exc:
-                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
-                except Exception as exc:
-                    logger.exception("Adding discovery candidate failed")
-                    self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
-                return
-            if parsed.path == "/api/creator-discovery/approve":
-                payload = self._read_json()
-                candidate_id = str(payload.get("candidate_id") or "").strip()
-                try:
-                    self._send_json(approve_candidate(candidate_id, settings=state.settings))
-                except ValueError as exc:
-                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
-                except Exception as exc:
-                    logger.exception("Approving discovery candidate failed")
-                    self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
-                return
-            if parsed.path == "/api/creator-discovery/start-analysis":
-                payload = self._read_json()
-                candidate_id = str(payload.get("candidate_id") or "").strip()
-                try:
-                    request = start_analysis(candidate_id, settings=state.settings)
-                    analysis_request = request["analysis_request"]
-                    if not analysis_request.get("ready"):
-                        self._send_json(
-                            {
-                                "error": analysis_request.get("note")
-                                or "候选人缺少当前平台可分析的视频链接。",
-                                **request,
-                            },
-                            HTTPStatus.BAD_REQUEST,
-                        )
-                        return
-                    job = state.submit(
-                        {
-                            "source": analysis_request["source_url"],
-                            "mode": analysis_request["mode"],
-                            "candidate_id": candidate_id,
-                            "limit": int(payload.get("limit") or 10),
-                            "v3": bool(payload.get("v3", True)),
-                            "build_kb": bool(payload.get("build_kb", True)),
-                        }
-                    )
-                    self._send_json({**request, "job": job}, HTTPStatus.ACCEPTED)
-                except JobQueueFullError as exc:
-                    self._send_json(
-                        {"error": str(exc)},
-                        HTTPStatus.TOO_MANY_REQUESTS,
-                    )
-                except ValueError as exc:
-                    self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
-                except Exception as exc:
-                    logger.exception("Starting candidate analysis failed")
-                    self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
-                return
-            if parsed.path == "/api/up-advisor":
-                payload = self._read_json()
-                target = str(payload.get("target") or "").strip()
-                min_samples = int(payload.get("min_samples") or 5)
-                try:
-                    advisor = advise_next_up_targets(
-                        target=target,
-                        output_root=state.settings.output_dir,
-                        min_samples=min_samples,
-                        settings=state.settings,
-                    )
-                    paths = build_up_advisor_report(
-                        target=target,
-                        output_root=state.settings.output_dir,
-                        min_samples=min_samples,
-                        settings=state.settings,
-                        payload=advisor,
-                    )
-                    advisor["files"] = [
-                        _file_item("UP抓取决策 up_advisor_report.md", paths["markdown"]),
-                        _file_item("UP抓取决策数据 up_advisor_report.json", paths["json"]),
-                    ]
-                    self._send_json(advisor)
-                except Exception as exc:
-                    logger.exception("UP advisor failed")
-                    self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
-                return
             self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
         def log_message(self, format: str, *args: Any) -> None:
@@ -1002,12 +965,17 @@ def create_handler(state: AppState):
 
         def _read_json(self, max_bytes: int = 4 * 1024 * 1024) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0:
+            if length < 0:
+                raise ValueError("请求长度不能为负数。")
+            if length == 0:
                 return {}
             if length > max_bytes:
                 raise ValueError("请求内容过大。")
             raw = self.rfile.read(length)
-            return json.loads(raw.decode("utf-8"))
+            payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("请求 JSON 必须是对象。")
+            return payload
 
         def _read_json_object(
             self,
@@ -1055,7 +1023,10 @@ def create_handler(state: AppState):
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                logger.debug("Client left the page before the static response completed.")
 
         def _serve_output_file(self, query: str) -> None:
             params = parse_qs(query)
@@ -1064,6 +1035,23 @@ def create_handler(state: AppState):
                 self._send_json({"error": "path is required"}, HTTPStatus.BAD_REQUEST)
                 return
             path = Path(raw_path).resolve()
+            cache_root = state.settings.cache_dir.resolve()
+            if _is_relative_to(path, cache_root):
+                public_cache_roots = [
+                    state.settings.video_cache_dir.resolve(),
+                    state.settings.acquisition_cache_dir.resolve(),
+                    state.settings.covers_cache_dir.resolve(),
+                ]
+                public_cache_files = {
+                    (state.settings.knowledge_base_dir / "index.json").resolve(),
+                    (cache_root / "creator_knowledge_base" / "rule_index.json").resolve(),
+                }
+                if not (path in public_cache_files or any(_is_relative_to(path, root) for root in public_cache_roots)):
+                    self._send_json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
+                    return
+                if any("cookie" in part.lower() or "auth" in part.lower() or "browser" in part.lower() for part in path.relative_to(cache_root).parts):
+                    self._send_json({"error": "forbidden"}, HTTPStatus.FORBIDDEN)
+                    return
             allowed_roots = [
                 state.settings.output_dir.resolve(),
                 state.settings.cache_dir.resolve(),
@@ -1196,6 +1184,10 @@ def _run_job(state: AppState, job_id: str) -> None:
         return
     state.clear_capture_stop(job_id)
     payload = job["payload"]
+    if payload.get("mode") == LEGACY_MODE or payload.get("download_directory"):
+        state.jobs.update(job_id, status="failed", stage="下载入口已迁移", error=SEPARATED, log=SEPARATED)
+        return
+    acquisition_settings = replace(state.settings, acquisition_use_login=payload.get("use_saved_login") is True)
     source = str(payload.get("source") or "").strip()
     mode = str(payload.get("mode") or "auto")
     enrich_v3 = bool(payload.get("v3"))
@@ -1213,7 +1205,6 @@ def _run_job(state: AppState, job_id: str) -> None:
     content_category = str(
         payload.get("content_category") or "auto"
     ).strip()
-    candidate_id = str(payload.get("candidate_id") or "").strip()
     limit = payload.get("limit")
     limit = int(limit) if str(limit or "").strip() else None
 
@@ -1290,7 +1281,6 @@ def _run_job(state: AppState, job_id: str) -> None:
                 "creator_manifest": "创作者知识库 manifest.json",
                 "template_library": "模板库 template_library.json",
                 "gap_analysis": "能力缺口 latest.json",
-                "discovery_dashboard": "创作者发现 dashboard.json",
                 "project_report": "项目整合报告.json",
             }
             for key, label in labels.items():
@@ -1356,9 +1346,8 @@ def _run_job(state: AppState, job_id: str) -> None:
                 "BV号或本地文件路径。"
             )
 
-        auth_platform = _required_auth_platform(source)
-        if auth_platform:
-            ensure_platform_authorized(auth_platform, state.settings)
+        state.jobs.update(job_id, log=("本次已明确选择使用保存的登录会话；内容仍须由平台确认访问权限。"
+                                      if acquisition_settings.acquisition_use_login else "默认匿名抓取；不读取已保存的登录 Cookie，受阻后再提示验证。"))
 
         resolved_mode = _resolve_mode(source, mode)
         if resolved_mode == "content":
@@ -1384,7 +1373,7 @@ def _run_job(state: AppState, job_id: str) -> None:
 
             result = run_content_pipeline(
                 source,
-                state.settings,
+                acquisition_settings,
                 subject_name=subject_name,
                 content_category=content_category,
                 limit=limit,
@@ -1433,6 +1422,7 @@ def _run_job(state: AppState, job_id: str) -> None:
                 progress=100,
                 result={
                     "type": "content_work",
+                    "access_issues": result.get("access_issues", []),
                     "platform": "bilibili",
                     "subject_id": result["subject_id"],
                     "subject_name": result["subject_name"],
@@ -1476,7 +1466,7 @@ def _run_job(state: AppState, job_id: str) -> None:
 
             result = run_up_pipeline(
                 source,
-                state.settings,
+                acquisition_settings,
                 limit=limit,
                 enrich_v3=enrich_v3,
                 build_kb=build_kb,
@@ -1534,6 +1524,7 @@ def _run_job(state: AppState, job_id: str) -> None:
                 progress=100,
                 result={
                     "type": "up",
+                    "access_issues": result.get("access_issues", []),
                     "platform": result.get("platform", "bilibili"),
                     "success_count": result["success_count"],
                     "failure_count": result["failure_count"],
@@ -1553,20 +1544,6 @@ def _run_job(state: AppState, job_id: str) -> None:
                 },
                 log=completion_message,
             )
-            if candidate_id:
-                try:
-                    finish_analysis(
-                        candidate_id,
-                        True,
-                        {
-                            "result_type": "up",
-                            "success_count": result["success_count"],
-                            "failure_count": result["failure_count"],
-                        },
-                        state.settings,
-                    )
-                except Exception:
-                    logger.exception("Failed to mark discovery candidate as analyzed")
             return
 
         state.jobs.update(job_id, stage="单视频", progress=15, log="正在分析单个视频。")
@@ -1581,7 +1558,7 @@ def _run_job(state: AppState, job_id: str) -> None:
 
         details = run_video_pipeline_details(
             source,
-            state.settings,
+            acquisition_settings,
             enrich_v3=enrich_v3,
             progress_callback=update_video_progress,
             allow_playback_capture=allow_playback_capture,
@@ -1652,20 +1629,6 @@ def _run_job(state: AppState, job_id: str) -> None:
             },
             log="单视频分析完成。",
         )
-        if candidate_id:
-            try:
-                finish_analysis(
-                    candidate_id,
-                    True,
-                    {
-                        "result_type": "video",
-                        "video_id": details["video"].video_id,
-                        "platform": details["video"].platform,
-                    },
-                    state.settings,
-                )
-            except Exception:
-                logger.exception("Failed to mark discovery candidate as analyzed")
     except JobCancelledError:
         state.jobs.update(
             job_id,
@@ -1678,24 +1641,18 @@ def _run_job(state: AppState, job_id: str) -> None:
         )
     except Exception as exc:
         error_text = str(exc)
-        if candidate_id:
-            try:
-                finish_analysis(
-                    candidate_id,
-                    False,
-                    {"error": str(exc)},
-                    state.settings,
-                )
-            except Exception:
-                logger.exception("Failed to mark discovery candidate as failed")
+        issue = access_issue(exc, detect_social_platform(source) or _required_auth_platform(source))
+        if issue:
+            error_text = issue["message"]
         state.jobs.update(
             job_id,
             status="failed",
             stage="失败",
             error=error_text,
+            **({"result": {"access_issue": issue}} if issue else {}),
             log=(
                 error_text
-                if (
+                if issue or (
                     "点击“登录抖音”" in error_text
                     or "Cookie 授权" in error_text
                     or "B站媒体连接" in error_text
@@ -1708,6 +1665,8 @@ def _run_job(state: AppState, job_id: str) -> None:
 
 
 def _resolve_mode(source: str, mode: str) -> str:
+    if mode not in {"auto", "video", "up", "content"}:
+        raise ValueError(SEPARATED if mode == LEGACY_MODE else "未知研究模式，未执行视频分析。")
     if mode == "content" or is_bilibili_collection_url(source):
         return "content"
     if mode in {"video", "up"}:
@@ -1755,7 +1714,6 @@ def _knowledge_status(settings: Settings) -> dict[str, Any]:
         "creator": settings.output_dir / "creator_knowledge_base" / "manifest.json",
         "templates": settings.output_dir / "creator_knowledge_base" / "templates" / "template_library.json",
         "gap": settings.output_dir / "gap_analysis" / "latest.json",
-        "discovery": settings.output_dir / "creator_discovery" / "latest.json",
         "project": settings.output_dir / "integrated" / "project_information_integration.json",
     }
     dependencies = {
@@ -1817,10 +1775,18 @@ def _find_free_port(host: str, start_port: int) -> int:
 
 
 def run_server(host: str, port: int, settings: Settings, open_browser: bool = False) -> str:
+    try:
+        address = None if host.lower() == "localhost" else ipaddress.ip_address(host)
+        local_host = address is None or (address.version == 4 and address.is_loopback)
+    except ValueError:
+        local_host = False
+    if not local_host:
+        raise ValueError("本地网页服务仅支持监听本机地址。")
     actual_port = _find_free_port(host, port)
     state = AppState(settings, start_workers=True)
     server = ThreadingHTTPServer((host, actual_port), create_handler(state))
-    url = f"http://{host}:{actual_port}"
+    url_host = f"[{host}]" if ":" in host else host
+    url = f"http://{url_host}:{actual_port}"
     _write_runtime_url(url)
     logger.info("Content Research UI running at %s", url)
     if open_browser:

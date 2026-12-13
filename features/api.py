@@ -1,15 +1,7 @@
-"""Stable app-shell facade for optional product domains.
+"""Web facade for local video production."""
 
-The Web layer imports this module instead of reaching into novel or video
-production implementations directly. Domain internals remain replaceable.
-"""
-
-from analyzer.english_fiction_quality import get_english_review_runtime_status
 from features.video_production.jobs import production_profile
-from integrations.local_skills import (
-    get_native_english_review_skill_status,
-    get_novel_writing_skill_status,
-)
+from features.video_production.ai import VideoAIConfigStore, validate_brief, validate_ai_draft
 from production.edit_plan import (
     build_auto_edit_plan,
     list_production_sources,
@@ -20,11 +12,10 @@ from production.script_video import (
     script_video_runtime_status,
 )
 from production.video_factory import VideoFactoryAdapter
+from production.script_runtime import media_runtime_status, script_delivery_ready
 
 __all__ = [
-    "get_english_review_runtime_status",
-    "get_native_english_review_skill_status",
-    "get_novel_writing_skill_status",
+    "VideoAIConfigStore", "validate_brief", "validate_ai_draft",
     "build_auto_edit_plan",
     "inspect_ffmpeg_runtime",
     "list_production_sources",
@@ -32,4 +23,6 @@ __all__ = [
     "production_profile",
     "script_video_runtime_status",
     "VideoFactoryAdapter",
+    "media_runtime_status",
+    "script_delivery_ready",
 ]

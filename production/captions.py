@@ -15,6 +15,7 @@ _VTT_TIME = re.compile(
     r"(?P<end>\d{2}:\d{2}:\d{2}[.,]\d{3})"
 )
 _HTML_TAG = re.compile(r"<[^>]+>")
+_CLOSING_PUNCTUATION = frozenset("，,。！？!?；;：:、）》】」』…")
 
 
 def parse_vtt(path: Path) -> list[dict[str, Any]]:
@@ -353,7 +354,7 @@ def write_ass(
         start = _ass_timestamp(float(cue["start"]))
         end = _ass_timestamp(float(cue["end"]))
         text = _ass_escape(str(cue["text"] or ""))
-        lines.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{text}")
+        lines.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{text}\n")
     return atomic_write_text(Path(path), "".join(lines))
 
 
@@ -456,6 +457,12 @@ def _split_display_chunks(
     tokens = re.findall(r"[A-Za-z0-9_]+(?:['’-][A-Za-z0-9_]+)*|\s+|.", text)
     for token in tokens:
         if token.isspace() and not current:
+            continue
+        # Closing punctuation belongs to the text before it. Keep it attached even
+        # when it exceeds the soft display-unit target by one, rather than emitting
+        # a punctuation-only or punctuation-leading caption.
+        if current and token in _CLOSING_PUNCTUATION:
+            current += token
             continue
         candidate = current + token
         if current and display_units(candidate) > max_display_units:

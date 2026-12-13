@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import sysconfig
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -14,7 +15,7 @@ except ImportError:  # pragma: no cover - optional dependency
 
 BASE_DIR = Path(__file__).resolve().parent
 
-if load_dotenv:
+if load_dotenv and os.getenv("PYTHON_DOTENV_DISABLED") != "1":
     load_dotenv(BASE_DIR / ".env")
 
 
@@ -137,26 +138,6 @@ class Settings:
     llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "gpt-4.1-mini"))
     llm_timeout: int = field(default_factory=lambda: int(os.getenv("LLM_TIMEOUT", "120")))
     llm_max_chars: int = field(default_factory=lambda: int(os.getenv("LLM_MAX_CHARS", "60000")))
-    novel_writing_skill_path: Path = field(
-        default_factory=lambda: _env_path(
-            "NOVEL_WRITING_SKILL_PATH",
-            Path.home() / ".codex" / "skills" / "novel-writing",
-        )
-    )
-    native_english_review_skill_path: Path = field(
-        default_factory=lambda: _env_path(
-            "NATIVE_ENGLISH_REVIEW_SKILL_PATH",
-            Path.home() / ".codex" / "skills" / "native-english-fiction-review",
-        )
-    )
-    novel_review_model: str = field(
-        default_factory=lambda: os.getenv("NOVEL_REVIEW_MODEL")
-        or os.getenv("LLM_MODEL", "gpt-4.1-mini")
-    )
-    english_review_harper_cli_path: str | None = field(
-        default_factory=lambda: os.getenv("ENGLISH_REVIEW_HARPER_CLI_PATH")
-    )
-
     ffmpeg_path: str = field(default_factory=_detect_ffmpeg_path)
     video_ffmpeg_path: str = field(default_factory=_detect_video_ffmpeg_path)
     ffprobe_path: str = field(default_factory=_detect_ffprobe_path)
@@ -165,7 +146,7 @@ class Settings:
         default_factory=lambda: _detect_optional_tool(
             "EDGE_TTS_PATH",
             "edge-tts",
-            (),
+            (Path(sysconfig.get_path("scripts")) / ("edge-tts.exe" if os.name == "nt" else "edge-tts"),),
         )
     )
     blender_path: str | None = field(
@@ -182,6 +163,8 @@ class Settings:
             (),
         )
     )
+    # Per-request opt-in; merely having saved cookies never logs a new task in.
+    acquisition_use_login: bool = False
     bilibili_cookie_file: str | None = field(default_factory=lambda: os.getenv("BILIBILI_COOKIE_FILE"))
     bilibili_cookies_from_browser: str | None = field(default_factory=lambda: os.getenv("BILIBILI_COOKIES_FROM_BROWSER"))
     bilibili_download_attempts: int = field(default_factory=lambda: int(os.getenv("BILIBILI_DOWNLOAD_ATTEMPTS", "2")))
@@ -324,17 +307,6 @@ class Settings:
         return self.output_dir / "video_production"
 
     @property
-    def novel_writing_output_dir(self) -> Path:
-        return self.output_dir / "novel_writing"
-
-    @property
-    def english_review_harper_cli(self) -> Path:
-        if self.english_review_harper_cli_path:
-            value = Path(self.english_review_harper_cli_path).expanduser()
-            return value if value.is_absolute() else (self.base_dir / value).resolve()
-        return self.base_dir / "integrations" / "english_review" / "bin" / "harper-cli.exe"
-
-    @property
     def douyin_adapter_dir(self) -> Path:
         if self.douyin_adapter_root:
             value = Path(self.douyin_adapter_root).expanduser()
@@ -377,7 +349,7 @@ class Settings:
 
 
 def load_settings(*, reload_env: bool = False) -> Settings:
-    if reload_env and load_dotenv:
+    if reload_env and load_dotenv and os.getenv("PYTHON_DOTENV_DISABLED") != "1":
         load_dotenv(BASE_DIR / ".env", override=True)
     return Settings()
 
@@ -406,7 +378,6 @@ def ensure_directories(settings: Settings = SETTINGS) -> None:
         settings.acquisition_cache_dir,
         settings.playback_capture_dir,
         settings.video_production_dir,
-        settings.novel_writing_output_dir,
     ):
         path.mkdir(parents=True, exist_ok=True)
 

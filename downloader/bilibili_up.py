@@ -5,20 +5,24 @@ import json
 import logging
 import re
 from pathlib import Path
+from itertools import islice
 from typing import Any
 from urllib.parse import quote
 
 from config import SETTINGS, Settings
+from downloader.access_policy import access_issue
 from downloader.bilibili import BV_RE, normalize_bilibili_url
 from downloader.bilibili_common import (
     apply_yt_dlp_auth_options,
     bilibili_headers,
     create_bilibili_session,
     humanize_bilibili_error,
+    is_safe_bilibili_url,
     sign_wbi_params,
 )
 from infrastructure.atomic_io import atomic_write_json
 from infrastructure.cancellation import (
+    JobCancelledError,
     raise_if_cancelled,
     sleep_with_cancellation,
 )
@@ -31,13 +35,15 @@ MID_RE = re.compile(r"^\d{4,}$")
 
 def is_bilibili_up_source(value: str) -> bool:
     value = value.strip()
-    return bool(UP_URL_RE.search(value) or MID_RE.fullmatch(value))
+    return bool(MID_RE.fullmatch(value) or (is_safe_bilibili_url(value) and UP_URL_RE.search(value)))
 
 
 def normalize_up_url(value: str) -> str:
     value = value.strip()
     if MID_RE.fullmatch(value):
         return f"https://space.bilibili.com/{value}/video"
+    if not is_safe_bilibili_url(value):
+        raise ValueError("B站创作者主页必须使用官方 HTTPS 地址。")
     match = UP_URL_RE.search(value)
     if match and "/video" not in value:
         return f"https://space.bilibili.com/{match.group('mid')}/video"
@@ -57,15 +63,16 @@ class BilibiliUPCrawler:
     def __init__(self, settings: Settings = SETTINGS):
         self.settings = settings
         self.last_list_complete = False
+        self._live_list_complete = False
 
-    def fetch_video_sources(self, source: str, limit: int | None = None) -> list[dict[str, Any]]:
+    def fetch_video_sources(self, source: str, limit: int | None = None, *, use_cache: bool = True) -> list[dict[str, Any]]:
         self.last_list_complete = False
         source = resolve_up_source(source, self.settings)
         limit = limit or self.settings.batch_limit
         cache_path = self._cache_path(source)
         stale_entries: list[dict[str, Any]] = []
 
-        if cache_path.exists() and not self.settings.overwrite_cache:
+        if use_cache and cache_path.exists() and not self.settings.overwrite_cache:
             cached = json.loads(cache_path.read_text(encoding="utf-8"))
             entries = cached.get("videos", [])
             stale_entries = entries if isinstance(entries, list) else []
@@ -77,45 +84,51 @@ class BilibiliUPCrawler:
                 )
                 return stale_entries[:limit]
 
-        videos = self._fetch_video_list(source, limit)
+        self._live_list_complete = False
+        try:
+            videos = self._fetch_video_list(source, limit)
+        except JobCancelledError:
+            raise
+        except Exception:
+            if not stale_entries:
+                raise
+            logger.warning("Live UP listing failed; using incomplete cached list: %s", cache_path)
+            return stale_entries[:limit]
         if not videos and stale_entries:
             logger.info("Using stale cached UP video list after live fetch failed: %s", cache_path)
             return stale_entries[:limit]
         if not videos:
             raise RuntimeError(
-                "Cannot fetch the UP video list. Bilibili may be rate-limiting the space API. "
-                "Try again later, or use the Web UI to sign in to Bilibili again."
+                "未取得 B站 UP 的公开视频列表；请检查主页和网络。"
+                "空列表不等于必须登录，也不代表该作者已学习完毕。"
             )
 
-        self.last_list_complete = len(videos) < limit
+        self.last_list_complete = self._live_list_complete
         payload = {
             "source": source,
             "limit": limit,
             "complete": self.last_list_complete,
             "videos": videos,
         }
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(cache_path, payload)
+        if use_cache:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(cache_path, payload)
         return videos
 
     def _fetch_video_list(self, source: str, limit: int) -> list[dict[str, Any]]:
-        for attempt in range(3):
-            api_videos = self._fetch_with_bilibili_api(source, limit)
-            if api_videos:
-                return api_videos
-            if api_videos == []:
-                break
-            logger.info("Bilibili API returned no list, retrying API-first fetch: %s", attempt + 1)
-            sleep_with_cancellation(1 + attempt)
+        api_videos = self._fetch_with_bilibili_api(source, limit)
+        if api_videos is not None:
+            return api_videos
 
         ytdlp_videos = self._fetch_with_ytdlp(source, limit)
         if ytdlp_videos:
             return ytdlp_videos
 
-        api_videos = self._fetch_with_bilibili_api(source, limit)
-        return api_videos or []
+        return []
 
     def _fetch_with_ytdlp(self, source: str, limit: int) -> list[dict[str, Any]]:
+        if not is_bilibili_up_source(source):
+            raise ValueError("B站创作者主页必须使用官方 HTTPS 地址。")
         try:
             import yt_dlp
         except ImportError as exc:
@@ -126,20 +139,25 @@ class BilibiliUPCrawler:
             "no_warnings": True,
             "extract_flat": "in_playlist",
             "skip_download": True,
-            "ignoreerrors": True,
+            "ignoreerrors": False,
             "playlistend": limit,
+            "socket_timeout": 15,
+            "retries": 1,
+            "extractor_retries": 1,
         }
         apply_yt_dlp_auth_options(opts, self.settings)
 
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(source, download=False)
+                entries = list(islice(_iter_entries(info), limit))
         except Exception as exc:
             raise_if_cancelled(None)
+            if access_issue(exc, "bilibili"):
+                raise
             logger.info("yt-dlp UP list fallback failed: %s", humanize_bilibili_error(exc))
             return []
 
-        entries = list(_iter_entries(info))
         videos = [_entry_to_video_seed(entry) for entry in entries]
         videos = [video for video in videos if video.get("source_url")][:limit]
         if not videos:
@@ -168,6 +186,7 @@ class BilibiliUPCrawler:
 
             vlist = ((((payload.get("data") or {}).get("list")) or {}).get("vlist")) or []
             if not vlist:
+                self._live_list_complete = True
                 break
 
             for item in vlist:
@@ -177,7 +196,12 @@ class BilibiliUPCrawler:
                 if len(videos) >= limit:
                     break
 
+            total = ((payload.get("data") or {}).get("page") or {}).get("count")
+            if isinstance(total, int) and len(videos) >= total:
+                self._live_list_complete = True
+                break
             if len(vlist) < page_size:
+                self._live_list_complete = True
                 break
             page += 1
 
@@ -185,7 +209,9 @@ class BilibiliUPCrawler:
 
     def _fetch_api_page(self, mid: str, page: int, page_size: int) -> dict[str, Any] | None:
         referer = normalize_up_url(mid)
-        for attempt in range(5):
+        for attempt in range(2):
+            raise_if_cancelled(None)
+            session = None
             try:
                 session = create_bilibili_session(self.settings, referer)
                 params = sign_wbi_params(
@@ -208,28 +234,25 @@ class BilibiliUPCrawler:
                 response = session.get(
                     "https://api.bilibili.com/x/space/wbi/arc/search",
                     params=params,
-                    timeout=20,
+                    timeout=15,
                 )
-                if response.status_code == 412:
-                    logger.info("Bilibili API page fetch blocked with HTTP 412 on attempt %s", attempt + 1)
-                    sleep_with_cancellation(1 + attempt)
-                    continue
-
                 response.raise_for_status()
                 payload = response.json()
-                if payload.get("code") in {-352, -412, -799}:
-                    logger.info(
-                        "Bilibili API page fetch blocked with code %s on attempt %s: %s",
-                        payload.get("code"),
-                        attempt + 1,
-                        payload.get("message"),
-                    )
-                    sleep_with_cancellation(1 + attempt)
-                    continue
+                if payload.get("code") in {-101, -352, -412, -799}:
+                    raise RuntimeError(f"Bilibili API code={payload['code']}: {payload.get('message', '')}")
                 return payload
+            except JobCancelledError:
+                raise
             except Exception as exc:
+                raise_if_cancelled(None)
+                if access_issue(exc, "bilibili"):
+                    raise
                 logger.info("Bilibili API page fetch failed on attempt %s: %s", attempt + 1, exc)
-                sleep_with_cancellation(1 + attempt)
+                if attempt == 0:
+                    sleep_with_cancellation(1)
+            finally:
+                if session is not None:
+                    session.close()
         return None
 
 
@@ -267,6 +290,8 @@ def resolve_up_name(name: str, settings: Settings = SETTINGS) -> dict[str, Any] 
         response.raise_for_status()
     except Exception as exc:
         raise RuntimeError(humanize_bilibili_error(exc)) from exc
+    finally:
+        session.close()
 
     data = response.json()
     if data.get("code") != 0:

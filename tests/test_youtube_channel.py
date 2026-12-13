@@ -12,7 +12,6 @@ from downloader.youtube import (
     normalize_youtube_channel_url,
 )
 from downloader.youtube_channel import YoutubeChannelCrawler
-from intelligence.creator_discovery.services import CreatorDiscoveryService
 from models import Video
 from pipeline.batch import _run_up_pipeline
 from webapp.server import _resolve_mode
@@ -189,20 +188,6 @@ class YoutubeChannelCrawlerTests(unittest.TestCase):
         self.assertTrue(
             any("1 个失败视频不会写入" in message for message in progress_messages)
         )
-
-
-class YoutubeDiscoveryRoutingTests(unittest.TestCase):
-    def test_channel_candidate_uses_batch_mode(self) -> None:
-        request = CreatorDiscoveryService._build_analysis_request(
-            {
-                "platform": "youtube",
-                "creator_name": "Veritasium",
-                "source_url": CHANNEL_URL,
-                "ability": "explanation",
-            }
-        )
-        self.assertTrue(request["ready"])
-        self.assertEqual(request["mode"], "up")
 
 
 if __name__ == "__main__":

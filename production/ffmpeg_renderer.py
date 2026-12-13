@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import queue
 import re
 import subprocess
 import threading
+import uuid
 from collections import deque
 from dataclasses import asdict
 from functools import lru_cache
@@ -17,6 +19,52 @@ from infrastructure.atomic_io import atomic_write_json
 from infrastructure.cancellation import JobCancelledError
 from infrastructure.resources import ResourceKind, get_resource_manager
 from production.contracts import RenderProfile
+from production.edit_plan import EDIT_PLAN_SCHEMA_VERSION
+
+
+SUPPORTED_EDIT_PLAN_SCHEMA_VERSIONS = frozenset(
+    {"1.0", EDIT_PLAN_SCHEMA_VERSION}
+)
+
+
+def validate_edit_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    """Validate the shared subset consumed by the timeline renderer.
+
+    Schema 2.0 enriches the producer's audit metadata but keeps the source and
+    segment fields used here compatible with the legacy 1.0 renderer contract.
+    """
+
+    schema_version = str(plan.get("schema_version") or "")
+    if schema_version not in SUPPORTED_EDIT_PLAN_SCHEMA_VERSIONS:
+        supported = ", ".join(sorted(SUPPORTED_EDIT_PLAN_SCHEMA_VERSIONS))
+        raise ValueError(
+            f"Unsupported edit plan schema: {schema_version or None}; "
+            f"supported versions: {supported}"
+        )
+    if not str(plan.get("source_video_path") or "").strip():
+        raise ValueError("Edit plan source_video_path is required.")
+    segments = plan.get("segments")
+    if not isinstance(segments, list) or not segments:
+        raise ValueError("Edit plan must contain at least one segment.")
+    for index, segment in enumerate(segments, start=1):
+        if not isinstance(segment, dict):
+            raise ValueError(f"Edit plan segment {index} must be an object.")
+        try:
+            source_start = float(segment["source_start_seconds"])
+            source_end = float(segment["source_end_seconds"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Edit plan segment {index} has invalid source bounds."
+            ) from exc
+        if not all(map(math.isfinite, (source_start, source_end))):
+            raise ValueError(
+                f"Edit plan segment {index} source bounds must be finite."
+            )
+        if source_start < 0 or source_end <= source_start:
+            raise ValueError(
+                f"Edit plan segment {index} must have a positive source range."
+            )
+    return plan
 
 
 def _subtitle_filter_path(path: Path) -> str:
@@ -243,10 +291,11 @@ def render_master(
         )
     use_nvenc = bool(prefer_gpu and runtime["nvenc_validated"])
     selected_profile = profile or RenderProfile()
+    partial_path = output_path.with_name(f".{output_path.stem}.{uuid.uuid4().hex}.partial{output_path.suffix}")
     command = build_render_command(
         ffmpeg_path=settings.video_ffmpeg_path,
         source_video=source_video,
-        output_path=output_path,
+        output_path=partial_path,
         profile=selected_profile,
         narration_audio=narration_audio,
         subtitle_path=subtitle_path,
@@ -270,8 +319,8 @@ def render_master(
                 cancel_requested=cancel_requested,
                 progress_callback=None,
             )
-    except JobCancelledError:
-        output_path.unlink(missing_ok=True)
+    except Exception:
+        partial_path.unlink(missing_ok=True)
         raise
     render_record = {
         "schema_version": "1.0",
@@ -282,12 +331,17 @@ def render_master(
         "command": command,
         "return_code": return_code,
     }
+    if return_code != 0:
+        partial_path.unlink(missing_ok=True)
+        raise RuntimeError(f"FFmpeg render failed: {stderr[-3000:]}")
+    if not partial_path.is_file() or partial_path.stat().st_size == 0:
+        partial_path.unlink(missing_ok=True)
+        raise RuntimeError("FFmpeg 未生成有效输出文件。")
+    os.replace(partial_path, output_path)
     atomic_write_json(
         output_path.with_suffix(output_path.suffix + ".render.json"),
         render_record,
     )
-    if return_code != 0:
-        raise RuntimeError(f"FFmpeg render failed: {stderr[-3000:]}")
     return output_path
 
 
@@ -518,11 +572,9 @@ def render_edit_plan(
     settings: Settings = SETTINGS,
 ) -> Path:
     plan_path = Path(plan_path).resolve()
-    plan = json.loads(plan_path.read_text(encoding="utf-8-sig"))
-    if plan.get("schema_version") != "1.0":
-        raise ValueError(
-            f"Unsupported edit plan schema: {plan.get('schema_version')}"
-        )
+    plan = validate_edit_plan(
+        json.loads(plan_path.read_text(encoding="utf-8-sig"))
+    )
     source_video = Path(plan["source_video_path"]).resolve()
     if not source_video.is_file():
         raise FileNotFoundError(source_video)

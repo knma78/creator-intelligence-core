@@ -33,13 +33,16 @@ class SystemAudioStatusIsolationTests(unittest.TestCase):
         completed = subprocess.CompletedProcess(
             args=[],
             returncode=0,
-            stdout='{"available": true, "backend": "test", "device": {"index": 1}}\n',
+            stdout='{"available":true,"backend":"test","device":{"index":1,"name":"\\u8033\\u673a"}}\n',
             stderr="",
         )
-        with patch("processor.system_audio.subprocess.run", return_value=completed):
+        with patch("processor.system_audio.subprocess.run", return_value=completed) as run:
             _probe_system_audio_backend_isolated.cache_clear()
             status = get_system_audio_status()
 
+        self.assertIn("ensure_ascii=True", run.call_args.args[0][-1])
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+        self.assertEqual(status["device"]["name"], "耳机")
         self.assertTrue(status["available"])
         self.assertEqual(status["backend"], "test")
         self.assertEqual(status["device"]["index"], 1)

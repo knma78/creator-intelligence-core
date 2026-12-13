@@ -15,9 +15,38 @@ from production.qa import probe_media
 from production.script_schema import TEMPLATE_NAME
 
 
+def media_runtime_status(
+    settings: Settings = SETTINGS,
+    *,
+    include_capcut: bool = False,
+    validate_nvenc: bool = False,
+) -> dict[str, Any]:
+    """Shared MP4 prerequisites. Existing footage needs no voice or editor."""
+    ffmpeg = inspect_ffmpeg_runtime(settings.video_ffmpeg_path, validate_nvenc=validate_nvenc)
+    ffprobe = _command_status((settings.ffprobe_path, "-version"))
+    runtime = {
+        "available": bool(ffmpeg.get("available") and ffprobe["available"]),
+        "ffmpeg": ffmpeg,
+        "ffprobe": {
+            "available": ffprobe["available"],
+            "path": settings.ffprobe_path,
+            "reason": ffprobe.get("reason"),
+        },
+    }
+    if include_capcut:
+        runtime["capcut"] = capcut_runtime_status()
+    return runtime
+
+
 def script_video_runtime_status(
     settings: Settings = SETTINGS,
+    *,
+    include_capcut: bool = False,
+    validate_nvenc: bool = False,
 ) -> dict[str, Any]:
+    media = media_runtime_status(
+        settings, include_capcut=include_capcut, validate_nvenc=validate_nvenc
+    )
     edge = Path(settings.edge_tts_path or "")
     edge_status = _command_status(
         (str(edge), "--version")
@@ -26,22 +55,12 @@ def script_video_runtime_status(
     )
     edge_available = edge_status["available"]
     sapi = _windows_sapi_status(settings.ffprobe_path)
-    ffmpeg = inspect_ffmpeg_runtime(
-        settings.video_ffmpeg_path,
-        validate_nvenc=False,
-    )
-    ffprobe = _command_status((settings.ffprobe_path, "-version"))
-    ffmpeg_available = bool(ffmpeg.get("available"))
-    ffprobe_available = ffprobe["available"]
+    render_ready = bool(media["available"] and (edge_available or sapi["available"]))
     covers = cover_catalog(settings, load_analysis=False)
-    capcut = capcut_runtime_status()
     return {
-        "available": bool(
-            (edge_available or sapi["available"])
-            and ffmpeg_available
-            and ffprobe_available
-            and capcut["available"]
-        ),
+        **media,
+        "available": render_ready,
+        "render_available": render_ready,
         "tts": {
             "engine": "edge-tts" if edge_available else "windows-sapi-com",
             "available": edge_available or sapi["available"],
@@ -53,13 +72,6 @@ def script_video_runtime_status(
             "fallback_voice": sapi.get("voice"),
             "fallback_reason": sapi.get("reason"),
         },
-        "ffmpeg": {**ffmpeg},
-        "capcut": capcut,
-        "ffprobe": {
-            "available": ffprobe_available,
-            "path": settings.ffprobe_path,
-            "reason": ffprobe.get("reason"),
-        },
         "visuals": {
             "engine": "distilled-cover-resolver",
             "cover_count": len(covers),
@@ -70,6 +82,16 @@ def script_video_runtime_status(
         "template": TEMPLATE_NAME,
         "agent_required": False,
     }
+
+
+def script_delivery_ready(runtime: dict[str, Any], output_mode: str) -> bool:
+    if output_mode not in {"mp4", "capcut"}:
+        return False
+    render_ready = bool(runtime.get("render_available", runtime.get("available", False)))
+    if not render_ready or output_mode == "mp4":
+        return render_ready
+    editor = runtime.get("capcut") or {}
+    return bool(editor.get("available") and not editor.get("running"))
 
 
 def capcut_runtime_status() -> dict[str, Any]:

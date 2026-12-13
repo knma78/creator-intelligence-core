@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from config import SETTINGS, Settings
-from downloader.bilibili_common import bilibili_headers, load_bilibili_cookie_dict
+from downloader.bilibili_common import bilibili_headers, load_bilibili_cookie_jar
 from infrastructure.atomic_io import atomic_write_json
 from models import Video
 
@@ -24,13 +24,13 @@ def fetch_bilibili_comments(
     if cache_path.exists() and not settings.overwrite_cache:
         return json.loads(cache_path.read_text(encoding="utf-8"))
 
-    payload = _fetch_comments(video, limit)
+    payload = _fetch_comments(video, limit, settings)
     cache_dir.mkdir(parents=True, exist_ok=True)
     atomic_write_json(cache_path, payload)
     return payload
 
 
-def _fetch_comments(video: Video, limit: int) -> dict[str, Any]:
+def _fetch_comments(video: Video, limit: int, settings: Settings = SETTINGS) -> dict[str, Any]:
     aid = video.extra_metadata.get("aid")
     if not aid:
         return _status(video, "skipped", "missing aid; cannot query Bilibili comment API")
@@ -49,7 +49,8 @@ def _fetch_comments(video: Video, limit: int) -> dict[str, Any]:
                 "https://api.bilibili.com/x/v2/reply",
                 params={"type": 1, "oid": aid, "sort": 2, "pn": page, "ps": page_size},
                 headers=bilibili_headers(video.source_url),
-                cookies=load_bilibili_cookie_dict(settings),
+                cookies=load_bilibili_cookie_jar(settings),
+                allow_redirects=False,
                 timeout=20,
             )
             response.raise_for_status()

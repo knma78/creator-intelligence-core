@@ -26,7 +26,10 @@ def build_up_profile(
     for analysis in analyses:
         for item in analysis.keywords:
             word = str(item.get("word", "")).strip()
-            count = int(item.get("count") or 1)
+            try:
+                count = int(float(item.get("count") or 1))
+            except (TypeError, ValueError, OverflowError):
+                count = 1
             if word:
                 keyword_counter[word] += count
         hook_type = str(analysis.hook.get("开头方式", "")).strip()

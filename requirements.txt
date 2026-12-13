@@ -1,5 +1,3 @@
-# Compatibility entry point: install the complete local stack.
--r requirements/core.txt
--r requirements/acquisition.txt
--r requirements/research-ml.txt
--r requirements/gpu-windows.txt
+# Standard installation: Web UI, downloads, subtitles and speech transcription.
+-r requirements/download.txt
+faster-whisper>=1.1.0

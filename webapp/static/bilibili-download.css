@@ -1,0 +1,27 @@
+.download-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.download-layout > *, .download-history { min-width: 0; }
+.download-layout .input-panel { margin: 0; gap: 16px; }
+.download-layout h2, .download-current h3, .download-layout p { margin: 0; }
+.download-layout .field-hint, .download-history .field-hint { position: static; color: var(--muted); font: inherit; font-size: 12px; line-height: 1.55; }
+.directory-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.download-settings { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.download-actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.download-auth { font-size: 13px; }
+.download-auth summary { cursor: pointer; color: var(--muted); }
+.download-auth label { display: inline-flex; align-items: center; gap: 6px; margin: 12px 8px 0 0; }
+.download-current { display: grid; gap: 14px; }
+.download-current progress { width: 100%; height: 10px; accent-color: var(--accent-strong); }
+.download-current h3 { font-size: 14px; }
+.download-current #target, .download-files, #error { overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
+.download-current #transfer:empty { display: none; }
+.download-current button { justify-self: start; }
+.download-current [hidden], #error[hidden] { display: none; }
+.download-files { margin: 0; padding: 10px 12px; list-style: none; border: 1px solid var(--line); background: var(--surface-2); }
+.download-files li + li { margin-top: 6px; }
+.download-files li:first-child { color: var(--accent-strong); }
+.download-history { margin-top: 16px; }
+.download-history button.history-item { display: block; text-align: left; width: 100%; overflow-wrap: anywhere; }
+.download-history button[aria-pressed="true"] { border-color: var(--accent); }
+#error { color: var(--danger); }
+@media (max-width: 900px) { .download-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 620px) { .directory-row { grid-template-columns: minmax(0, 1fr); } .directory-row button { justify-self: start; } .nav-list { grid-template-columns: 1fr 1fr; } }

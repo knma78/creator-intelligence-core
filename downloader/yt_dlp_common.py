@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import shutil
 from typing import Any
 
 from config import SETTINGS, Settings
@@ -35,6 +36,20 @@ def apply_yt_dlp_options(
         options.setdefault("ffmpeg_location", str(settings.ffmpeg_path))
     if settings.yt_dlp_proxy:
         options.setdefault("proxy", settings.yt_dlp_proxy)
+    if platform == "youtube" and "js_runtimes" not in options:
+        # yt-dlp enables only Deno by default, even when a usable Node is installed.
+        runtimes = {}
+        for runtime in ("deno", "node"):
+            executable = shutil.which(runtime)
+            if executable:
+                runtimes[runtime] = {"path": executable}
+        if runtimes:
+            options["js_runtimes"] = runtimes
+
+    if not settings.acquisition_use_login:
+        options.pop("cookiefile", None)
+        options.pop("cookiesfrombrowser", None)
+        return options
 
     if platform == "youtube":
         cookie_path = resolve_authorized_cookie_file(platform, settings)

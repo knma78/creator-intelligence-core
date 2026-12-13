@@ -84,6 +84,12 @@ def backfill_openclip_from_outputs(
                 )
                 continue
 
+            if any(not isinstance(payload.get(key), dict) for key in ("cover_analysis", "comments_analysis", "title_stats")):
+                failed += 1
+                failures.append({"video_id": video_id, "status": "corrupt", "reason": "V3 数据损坏或缺少必需字段；已保留原文件。"})
+                _notify(progress_callback, candidate_index, total, video_id, "corrupt", 0.0)
+                continue
+
             started = time.perf_counter()
             result = analyze(image_path, settings)
             elapsed = time.perf_counter() - started
@@ -95,10 +101,17 @@ def backfill_openclip_from_outputs(
                 str(payload.get("rag_ready_text") or ""),
                 result,
             )
+            try:
+                markdown = _build_v3_markdown(payload)
+            except (KeyError, TypeError, AttributeError, ValueError) as exc:
+                failed += 1
+                failures.append({"video_id": video_id, "status": "corrupt", "reason": f"V3 数据无法生成报告；已保留原文件：{exc}"})
+                _notify(progress_callback, candidate_index, total, video_id, "corrupt", elapsed)
+                continue
             atomic_write_json(v3_path, payload)
             atomic_write_text(
                 v3_path.with_name("v3.md"),
-                _build_v3_markdown(payload),
+                markdown,
             )
 
             status = str(result.get("status") or "unknown")

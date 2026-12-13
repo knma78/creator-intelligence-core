@@ -118,7 +118,7 @@ class SocialVideoDownloader:
                 f"{self.platform.display_name}链接不是可分析的单视频。"
             )
 
-        if self.platform.key == "douyin":
+        if self.platform.key == "douyin" and self.settings.acquisition_use_login:
             adapter = DouyinAdapter(self.settings)
             if adapter.ready:
                 return adapter.download(url, limit=1)[0]

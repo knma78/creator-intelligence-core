@@ -38,7 +38,7 @@ def _structure_from_segments(
             continue
         structure.append(
             {
-                "part": PART_NAMES[index],
+                "part": PART_NAMES[index] if index < len(PART_NAMES) else f"第{index + 1}部分",
                 "time_range": f"{_fmt_time(start)} - {_fmt_time(end)}",
                 "summary": _summarize_chunk(text),
             }
@@ -54,7 +54,7 @@ def _structure_from_text(text: str, max_parts: int) -> list[dict[str, str]]:
     chunks = [text[i : i + chunk_size] for i in range(0, len(text), chunk_size)]
     return [
         {
-            "part": PART_NAMES[index],
+            "part": PART_NAMES[index] if index < len(PART_NAMES) else f"第{index + 1}部分",
             "time_range": "",
             "summary": _summarize_chunk(chunk),
         }

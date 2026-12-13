@@ -59,6 +59,9 @@ def run_video_production_job(
     video_id = str(payload.get("video_id") or "").strip()
     if not video_id:
         raise ValueError("视频生产任务缺少 video_id。")
+    output_mode = str(payload.get("output_mode") or "mp4")
+    if output_mode not in {"mp4", "capcut"}:
+        raise ValueError("不支持的交付方式。")
     target_seconds = min(
         1800.0,
         max(15.0, float(payload.get("target_seconds") or 60)),
@@ -111,7 +114,7 @@ def run_video_production_job(
         raise_if_cancelled(cancelled)
         bucket = min(10, max(0, int(percent) // 10))
         updates: dict[str, Any] = {
-            "stage": "GPU 成片",
+            "stage": "FFmpeg 成片",
             "progress": 30 + round(min(100, max(0, percent)) * 0.55),
             "progress_detail": {
                 "type": "video_render",
@@ -127,7 +130,7 @@ def run_video_production_job(
 
     state.jobs.update(
         job_id,
-        stage="GPU 成片",
+        stage="FFmpeg 成片",
         progress=30,
         progress_detail={
             "type": "video_render",
@@ -173,67 +176,74 @@ def run_video_production_job(
             + "；".join(str(item) for item in qa_report["blocking_errors"])
         )
 
-    capcut_plan_path = package_dir / "work" / "capcut_timeline.json"
-    capcut_plan = {
-        "name": f"Codex_Video_{job_id[:20]}",
-        "width": profile.width,
-        "height": profile.height,
-        "fps": profile.fps,
-        "clips": [
-            {
-                "path": plan["source_video_path"],
-                "start": 0,
-                "duration": plan["output_duration_seconds"],
-                "source_start": plan["segments"][0]["source_start_seconds"],
-                "volume": 1,
-            }
-        ],
-        "subtitle_path": str(subtitle_path.resolve()),
-    }
-    atomic_write_json(capcut_plan_path, capcut_plan)
-    state.jobs.update(
-        job_id,
-        stage="CapCut 草稿生成",
-        progress=99,
-        progress_detail={"type": "capcut_draft", "phase_percent": 0},
-        log="视频预览与质检完成，正在把原片区间和可编辑字幕写入 CapCut 工程。",
-    )
-    capcut_record_path = package_dir / "output" / "capcut_build.json"
-    capcut_report = _build_capcut_draft(
-        capcut_plan_path,
-        name=capcut_plan["name"],
-        record_path=capcut_record_path,
-        cancel_requested=cancelled,
-        heartbeat=lambda elapsed: state.jobs.update(
-            job_id,
-            stage="CapCut 草稿生成",
-            progress=99,
-            log=f"CapCut 正在写入草稿工程，已用时 {elapsed} 秒。",
-        ),
-    )
-    raise_if_cancelled(cancelled)
-
     files = [
+        services.file_item("FFmpeg 成片 MP4", final_path),
         services.file_item("生产清单 production_manifest.json", manifest_path),
         services.file_item("自动剪辑计划 edit_plan.json", plan_path),
         services.file_item("重排字幕 edit_subtitles.srt", subtitle_path),
-        services.file_item("CapCut 工程位置与轨道记录", capcut_record_path),
-        services.file_item("CapCut 时间线输入 capcut_timeline.json", capcut_plan_path),
-        services.file_item("FFmpeg 预览与质检 MP4", final_path),
         services.file_item(
             "渲染记录 render.json",
             final_path.with_suffix(final_path.suffix + ".render.json"),
         ),
-        services.file_item("预览质检 qa.json", qa_path),
+        services.file_item("成片质检 qa.json", qa_path),
     ]
+    delivery = {"output_mode": output_mode, "export_status": "mp4_ready"}
+    stage = "MP4 已导出"
+    if output_mode == "capcut":
+        capcut_plan_path = package_dir / "work" / "capcut_timeline.json"
+        capcut_plan = {
+            "name": f"Codex_Video_{job_id[:20]}",
+            "width": profile.width,
+            "height": profile.height,
+            "fps": profile.fps,
+            "clips": [
+                {
+                    "path": plan["source_video_path"],
+                    "start": 0,
+                    "duration": plan["output_duration_seconds"],
+                    "source_start": plan["segments"][0]["source_start_seconds"],
+                    "volume": 1,
+                }
+            ],
+            "subtitle_path": str(subtitle_path.resolve()),
+        }
+        atomic_write_json(capcut_plan_path, capcut_plan)
+        state.jobs.update(
+            job_id,
+            stage="CapCut 草稿生成",
+            progress=99,
+            progress_detail={"type": "capcut_draft", "phase_percent": 0},
+            log="MP4 导出与质检完成，正在把原片区间和可编辑字幕写入 CapCut 工程。",
+        )
+        capcut_record_path = package_dir / "output" / "capcut_build.json"
+        capcut_report = _build_capcut_draft(
+            capcut_plan_path,
+            name=capcut_plan["name"],
+            record_path=capcut_record_path,
+            cancel_requested=cancelled,
+            heartbeat=lambda elapsed: state.jobs.update(
+                job_id,
+                stage="CapCut 草稿生成",
+                progress=99,
+                log=f"CapCut 正在写入草稿工程，已用时 {elapsed} 秒。",
+            ),
+        )
+        raise_if_cancelled(cancelled)
+        files.extend([
+            services.file_item("CapCut 工程位置与轨道记录", capcut_record_path),
+            services.file_item("CapCut 时间线输入 capcut_timeline.json", capcut_plan_path),
+        ])
+        delivery.update(
+            export_status=capcut_report["export_status"],
+            capcut_draft_name=capcut_report["draft_name"],
+            capcut_draft_path=str(Path(capcut_report["saved"]).parent),
+        )
+        stage = "MP4 与 CapCut 草稿就绪"
+
     state.jobs.update(
         job_id,
         status="done",
-        stage=(
-            "CapCut 草稿就绪·预览需复核"
-            if qa_report.get("review_required")
-            else "CapCut 草稿就绪"
-        ),
+        stage=stage + ("·需复核" if qa_report.get("review_required") else ""),
         progress=100,
         progress_detail={
             "type": "video_render",
@@ -252,20 +262,14 @@ def run_video_production_job(
                 if qa_report.get("review_required")
                 else "passed"
             ),
-            "qa_target": "ffmpeg_preview",
+            "qa_target": "rendered_mp4",
             "output_duration_seconds": plan["output_duration_seconds"],
             "qa_passed": qa_report["passed"],
             "warnings": qa_report["warnings"],
-            "export_status": capcut_report["export_status"],
-            "capcut_draft_name": capcut_report["draft_name"],
-            "capcut_draft_path": str(Path(capcut_report["saved"]).parent),
+            **delivery,
             "files": files,
         },
-        log=(
-            "CapCut 可编辑工程已生成；用 CapCut 打开草稿并完成最后导出。"
-            if qa_report["passed"]
-            else "CapCut 工程已生成；预览质检发现需要人工复核的项目。"
-        ),
+        log=f"{stage}。MP4 可直接播放，发布前请完整观看并检查质检报告。",
     )
 
 
@@ -275,12 +279,17 @@ def run_script_video_job(
     payload: dict[str, Any],
     *,
     services: FeatureJobServices,
+    finalize: bool = True,
 ) -> None:
     profile = production_profile(
         str(payload.get("platform") or "douyin"),
         int(payload.get("fps") or 30),
     )
     output_dir = state.settings.video_production_dir / "script_jobs" / job_id
+    content_mode = str(payload.get("content_mode") or "general")
+    output_mode = str(payload.get("output_mode") or "mp4")
+    if content_mode not in {"general", "novel"} or output_mode not in {"mp4", "capcut"}:
+        raise ValueError("不支持的内容类型或交付方式。")
     cancelled = lambda: state.jobs.is_cancel_requested(job_id)
 
     def report(stage: str, progress: int, message: str) -> None:
@@ -307,15 +316,36 @@ def run_script_video_job(
         cancel_requested=cancelled,
         progress_callback=report,
         settings=state.settings,
+        ai_storyboard=payload.get("ai_storyboard"),
+        content_mode=content_mode,
     )
     paths = result["paths"]
+    if output_mode == "mp4":
+        files = [services.file_item("小说口播 MP4" if content_mode == "novel" else "文稿视频 MP4", paths["video"]),
+                 services.file_item("旁白 narration.mp3", paths["narration"]),
+                 services.file_item("字幕 captions.srt", paths["srt_subtitle"]),
+                 services.file_item("朗读正文 source_script.txt", paths["script"]),
+                 services.file_item("分镜 storyboard.json", paths["storyboard"]),
+                 services.file_item("质检 qa.json", paths["qa"]),
+                 services.file_item("渲染记录 render.json", paths["render_record"])]
+        for name, label in [("original_script", "导入原文"), ("segments", "分段配音时间轴"), ("background", "阅读背景"), ("voice_report", "旁白报告")]:
+            if name in paths:
+                files.append(services.file_item(label, paths[name]))
+        state.jobs.update(job_id, status="done" if finalize else "running", progress=100,
+                          stage=("小说口播视频完成" if content_mode == "novel" else "文稿视频完成")
+                                + ("·需复核" if result["qa_status"] == "review_required" else ""),
+                          result={**{key: value for key, value in result.items() if key != "paths"},
+                                  "output_mode": output_mode, "export_status": "mp4_ready",
+                                  "qa_target": "rendered_mp4", "files": files},
+                          log="MP4、旁白、字幕与质检已完成，可直接下载播放；发布前请完整观看复核。")
+        return
     capcut_name = f"Codex_Script_{job_id[:20]}"
     state.jobs.update(
         job_id,
         stage="CapCut 草稿生成",
         progress=99,
         progress_detail={"type": "capcut_draft", "phase_percent": 0},
-        log="分镜、旁白、字幕、预览和质检已完成，正在创建 CapCut 可编辑工程。",
+        log="MP4 与质检已完成，正在创建可选的 CapCut 精剪草稿。",
     )
     capcut_record_path = output_dir / "output" / "capcut_build.json"
     capcut_report = _build_capcut_draft(
@@ -332,15 +362,15 @@ def run_script_video_job(
     )
     raise_if_cancelled(cancelled)
     files = [
+        services.file_item("FFmpeg 成片 MP4", paths["video"]),
         services.file_item("CapCut 工程位置与轨道记录", capcut_record_path),
-        services.file_item("FFmpeg 预览与质检 MP4", paths["video"]),
         services.file_item("原始文稿 source_script.txt", paths["script"]),
         services.file_item("旁白 narration.mp3", paths["narration"]),
-        services.file_item("成片字幕 captions.srt", paths["subtitle"]),
+        services.file_item("成片字幕 captions.srt", paths["srt_subtitle"]),
         services.file_item("可审计分镜 storyboard.json", paths["storyboard"]),
         services.file_item("蒸馏模板 template.json", paths["template"]),
         services.file_item("渲染记录 render.json", paths["render_record"]),
-        services.file_item("预览质检 qa.json", paths["qa"]),
+        services.file_item("成片质检 qa.json", paths["qa"]),
     ]
     for index, asset in enumerate(capcut_report.get("generated_assets") or [], start=1):
         files.append(
@@ -351,10 +381,8 @@ def run_script_video_job(
         )
     state.jobs.update(
         job_id,
-        status="done",
-        stage=("CapCut 草稿就绪·预览需复核"
-               if result["qa_status"] == "review_required"
-               else "CapCut 草稿就绪"),
+        status="done" if finalize else "running",
+        stage="MP4 与 CapCut 草稿就绪" + ("·需复核" if result["qa_status"] == "review_required" else ""),
         progress=100,
         progress_detail={
             "type": "script_video",
@@ -363,13 +391,14 @@ def run_script_video_job(
         },
         result={
             **{key: value for key, value in result.items() if key != "paths"},
+            "output_mode": output_mode,
             "export_status": capcut_report["export_status"],
-            "qa_target": "ffmpeg_preview",
+            "qa_target": "rendered_mp4",
             "capcut_draft_name": capcut_report["draft_name"],
             "capcut_draft_path": str(Path(capcut_report["saved"]).parent),
             "files": files,
         },
-        log="CapCut 可编辑工程已生成；用 CapCut 打开草稿并完成最后导出。",
+        log="MP4 可直接播放，另附 CapCut 可编辑工程供精剪；发布前请完整观看复核。",
     )
 
 

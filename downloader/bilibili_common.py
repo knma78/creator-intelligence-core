@@ -7,6 +7,7 @@ import urllib.parse
 from http.cookiejar import MozillaCookieJar
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from config import SETTINGS, Settings
 from downloader.platform_auth import (
@@ -40,6 +41,9 @@ def bilibili_headers(referer: str = "https://www.bilibili.com/") -> dict[str, st
 
 
 def apply_yt_dlp_auth_options(opts: dict[str, Any], settings: Settings = SETTINGS) -> None:
+    # Rebuild authentication options from validated platform settings only.
+    opts.pop("cookiefile", None)
+    opts.pop("cookiesfrombrowser", None)
     opts.setdefault("http_headers", bilibili_headers())
     progress_hooks = list(opts.get("progress_hooks") or [])
     if yt_dlp_cancel_hook not in progress_hooks:
@@ -56,18 +60,20 @@ def apply_yt_dlp_auth_options(opts: dict[str, Any], settings: Settings = SETTING
         opts.setdefault("http_chunk_size", settings.bilibili_http_chunk_size)
     if settings.ffmpeg_path:
         opts.setdefault("ffmpeg_location", settings.ffmpeg_path)
-    cookie_path = resolve_authorized_cookie_file("bilibili", settings)
+    cookie_path = resolve_authorized_cookie_file("bilibili", settings) if settings.acquisition_use_login else None
     if cookie_path:
         opts["cookiefile"] = str(cookie_path)
     else:
-        browser = browser_cookie_spec("bilibili", settings)
+        browser = browser_cookie_spec("bilibili", settings) if settings.acquisition_use_login else None
         if browser:
-            opts["cookiesfrombrowser"] = (browser,)
+            raise ValueError("为保护其他网站的登录信息，B站不直接读取浏览器全部 Cookie；请使用工具内的 B站登录。")
     if settings.yt_dlp_proxy:
         opts["proxy"] = settings.yt_dlp_proxy
 
 
 def load_bilibili_cookie_dict(settings: Settings = SETTINGS) -> dict[str, str]:
+    if not settings.acquisition_use_login:
+        return {}
     cookie_path = resolve_authorized_cookie_file("bilibili", settings)
     if not cookie_path:
         return {}
@@ -83,12 +89,50 @@ def load_bilibili_cookie_dict(settings: Settings = SETTINGS) -> dict[str, str]:
     }
 
 
+def is_safe_bilibili_url(value: str) -> bool:
+    """Accept only HTTPS URLs whose actual host is an official platform host."""
+    try:
+        parsed = urlsplit(value)
+        host = (parsed.hostname or "").lower().rstrip(".")
+        return (
+            parsed.scheme.lower() == "https"
+            and not parsed.username and not parsed.password
+            and parsed.port in (None, 443)
+            and (host == "bilibili.com" or host.endswith(".bilibili.com")
+                 or host == "b23.tv")
+        )
+    except ValueError:
+        return False
+
+
+def load_bilibili_cookie_jar(settings: Settings = SETTINGS):
+    """Keep each saved cookie's domain, path and secure attributes intact."""
+    jar = MozillaCookieJar()
+    if not settings.acquisition_use_login:
+        return jar
+    path = resolve_authorized_cookie_file("bilibili", settings)
+    if not path:
+        return jar
+    source = MozillaCookieJar(str(path))
+    try:
+        source.load(ignore_discard=True, ignore_expires=True)
+    except (OSError, ValueError):
+        return jar
+    for cookie in source:
+        domain = cookie.domain.lower().lstrip(".").rstrip(".")
+        if domain == "bilibili.com" or domain.endswith(".bilibili.com"):
+            jar.set_cookie(cookie)
+    return jar
+
+
 def create_bilibili_session(settings: Settings = SETTINGS, referer: str = "https://www.bilibili.com/"):
     import requests
 
+    if not is_safe_bilibili_url(referer):
+        raise ValueError("B站链接必须是官方 HTTPS 地址。")
     session = requests.Session()
     session.headers.update(bilibili_headers(referer))
-    session.cookies.update(load_bilibili_cookie_dict(settings))
+    session.cookies.update(load_bilibili_cookie_jar(settings))
     if "buvid3" not in session.cookies:
         try:
             session.get("https://www.bilibili.com/", timeout=15)
@@ -96,7 +140,7 @@ def create_bilibili_session(settings: Settings = SETTINGS, referer: str = "https
             pass
     if referer and referer != "https://www.bilibili.com/":
         try:
-            session.get(referer, timeout=15)
+            session.get(referer, timeout=15, allow_redirects=False)
         except Exception:
             pass
     return session
@@ -158,9 +202,8 @@ def humanize_bilibili_error(exc: Exception) -> str:
         )
     if "412" in message or "Precondition Failed" in message:
         return (
-            "B站拒绝了当前请求（HTTP 412）。通常是缺少登录 Cookie、请求太频繁，"
-            "或当前网络被风控。建议稍后重试；如果仍失败，请回到网页主界面"
-            "点击“重新登录B站”刷新本地会话。"
+            "B站拒绝了当前请求（HTTP 412），可能是请求频率、网络风控或访问条件限制；"
+            "不能仅凭此判定必须登录。建议稍后重试，并在官方页面检查访问提示。"
         )
     if "failed to load cookies" in message or "cookies database" in message:
         return (
@@ -171,7 +214,7 @@ def humanize_bilibili_error(exc: Exception) -> str:
         return (
             "B站媒体连接在下载过程中被中断，程序已执行自动重试并保留断点文件。"
             "请稍后重新运行同一任务，下载会从已有 .part 文件继续；如果连续失败，"
-            "请在主界面点击“重新登录B站”刷新会话，并检查当前网络或代理设置。"
+            "请检查当前网络或代理设置。这不是已确认的登录限制。"
         )
     return message
 

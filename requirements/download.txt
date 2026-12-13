@@ -1,0 +1,3 @@
+# The standalone downloader does not need an ASR engine or ML stack.
+-r core.txt
+-r media.txt

@@ -115,7 +115,7 @@ class BilibiliEntitlementService:
         auth = get_platform_auth_status("bilibili", self.settings)
         login_state = (
             LoginState.AUTHENTICATED
-            if auth.get("ready")
+            if self.settings.acquisition_use_login and auth.get("ready")
             else LoginState.NOT_CONFIGURED
         )
         account_tier = None
@@ -124,36 +124,26 @@ class BilibiliEntitlementService:
         evidence: dict[str, Any] = {
             "auth_state": auth.get("state"),
             "auth_source": auth.get("source"),
+            "saved_login_used": self.settings.acquisition_use_login,
         }
 
         session = create_bilibili_session(self.settings, source)
         try:
-            nav = self._get_payload(
-                session,
-                "https://api.bilibili.com/x/web-interface/nav",
-            )
-            is_login = bool(nav.get("isLogin"))
-            login_state = (
-                LoginState.AUTHENTICATED
-                if is_login
-                else LoginState.NOT_CONFIGURED
-            )
-            vip_type = int(nav.get("vipType") or 0)
-            vip_status = int(nav.get("vipStatus") or 0)
-            account_active = is_login and vip_status == 1 and vip_type > 0
-            account_tier = _vip_label(vip_type, account_active)
-            account_valid_until = _timestamp_date(nav.get("vipDueDate"))
-            evidence.update(
-                {
-                    "nav_login": is_login,
-                    "vip_type": vip_type,
-                    "vip_status": vip_status,
-                }
-            )
-        except Exception as exc:
-            evidence["nav_error"] = str(exc)
-
-        content = self._content_info(session, source)
+            try:
+                nav = self._get_payload(session, "https://api.bilibili.com/x/web-interface/nav")
+                is_login = bool(nav.get("isLogin"))
+                login_state = LoginState.AUTHENTICATED if is_login else LoginState.NOT_CONFIGURED
+                vip_type = int(nav.get("vipType") or 0)
+                vip_status = int(nav.get("vipStatus") or 0)
+                account_active = is_login and vip_status == 1 and vip_type > 0
+                account_tier = _vip_label(vip_type, account_active)
+                account_valid_until = _timestamp_date(nav.get("vipDueDate"))
+                evidence.update({"nav_login": is_login, "vip_type": vip_type, "vip_status": vip_status})
+            except Exception as exc:
+                evidence["nav_error"] = str(exc)
+            content = self._content_info(session, source)
+        finally:
+            session.close()
         requirement = _content_requirement(content)
         user_paid = _user_paid(content)
         if requirement == "public":

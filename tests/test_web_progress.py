@@ -477,9 +477,7 @@ class WebProgressTests(unittest.TestCase):
         self.assertIsNone(cancelled["result"])
         self.assertTrue(cancelled["cancel_requested"])
 
-    def test_video_production_api_lists_sources_builds_plan_and_queues_render(
-        self,
-    ) -> None:
+    def _clip_settings(self) -> Settings:
         root = self._root()
         settings = Settings(
             base_dir=root,
@@ -521,6 +519,46 @@ class WebProgressTests(unittest.TestCase):
             ),
             encoding="utf-8",
         )
+        return settings
+
+    def test_clip_worker_stops_after_qa_unless_draft_is_requested(self) -> None:
+        settings = self._clip_settings()
+        state = AppState(settings)
+        self.addCleanup(state.close)
+        payload = {"mode": "video_production", "video_id": "video-1", "target_seconds": 15}
+        package = settings.video_production_dir / "video-1"
+        timeline = package / "work" / "capcut_timeline.json"
+        qa = {"passed": True, "warnings": [], "probe": {"streams": [{"codec_name": "h264"}]}}
+        editor = {"export_status": "awaiting_capcut_export", "draft_name": "demo",
+                  "saved": str(package / "draft" / "draft_content.json")}
+        with (
+            patch("features.video_production.jobs.render_edit_plan"),
+            patch("features.video_production.jobs.qa_video", return_value=qa),
+            patch("features.video_production.jobs._build_capcut_draft", return_value=editor) as draft,
+        ):
+            job = state.jobs.create(payload)
+            _run_job(state, job["id"])
+            completed = state.jobs.get(job["id"])
+            self.assertEqual(completed["status"], "done", completed.get("error"))
+            result = completed["result"]
+            self.assertEqual(result["export_status"], "mp4_ready")
+            self.assertEqual(result["qa_target"], "rendered_mp4")
+            self.assertTrue(result["files"][0]["path"].endswith(".mp4"))
+            self.assertNotIn("capcut_draft_path", result)
+            self.assertFalse(timeline.exists())
+            draft.assert_not_called()
+
+            job = state.jobs.create({**payload, "output_mode": "capcut"})
+            _run_job(state, job["id"])
+            completed = state.jobs.get(job["id"])
+            self.assertEqual(completed["status"], "done", completed.get("error"))
+            draft.assert_called_once()
+            self.assertTrue(timeline.is_file())
+            self.assertEqual(completed["result"]["capcut_draft_name"], "demo")
+            self.assertTrue(completed["result"]["files"][0]["path"].endswith(".mp4"))
+
+    def test_video_production_api_lists_sources_builds_plan_and_queues_render(self) -> None:
+        settings = self._clip_settings()
         state = AppState(settings)
         server = ThreadingHTTPServer(
             ("127.0.0.1", 0),
@@ -556,16 +594,16 @@ class WebProgressTests(unittest.TestCase):
 
             with (
                 patch.object(state.runner, "notify"),
-                patch(
-                    "webapp.server.script_video_runtime_status",
-                    return_value={
-                        "available": True,
-                        "capcut": {"available": True},
-                        "ffmpeg": {"available": True},
-                        "ffprobe": {"available": True},
-                    },
-                ),
+                patch("production.script_runtime.inspect_ffmpeg_runtime", return_value={"available": True}),
+                patch("production.script_runtime._command_status", return_value={"available": True}),
+                patch("production.script_runtime._windows_sapi_status") as voice,
+                patch("production.script_runtime.capcut_runtime_status") as editor,
             ):
+                with urlopen(f"{base_url}/api/production/runtime?mode=clip", timeout=5) as response:
+                    runtime = json.load(response)
+                self.assertTrue(runtime["ffprobe"]["available"])
+                self.assertNotIn("capcut", runtime)
+                self.assertIsNone(runtime["script_video"])
                 render_request = Request(
                     f"{base_url}/api/production/render",
                     data=json.dumps(
@@ -580,6 +618,28 @@ class WebProgressTests(unittest.TestCase):
                 )
                 with urlopen(render_request, timeout=5) as response:
                     queued = json.loads(response.read().decode("utf-8"))
+                editor.assert_not_called()
+                voice.assert_not_called()
+
+                def request_output(output):
+                    return Request(
+                        f"{base_url}/api/production/render",
+                        data=json.dumps({"video_id": "video-1", "output_mode": output}).encode(),
+                        headers={"Content-Type": "application/json"},
+                    )
+
+                with self.assertRaises(HTTPError) as invalid:
+                    urlopen(request_output("unknown"), timeout=5)
+                self.assertEqual(invalid.exception.code, 400)
+                editor.return_value = {"available": False, "running": True}
+                with self.assertRaises(HTTPError) as unavailable:
+                    urlopen(request_output("capcut"), timeout=5)
+                self.assertEqual(unavailable.exception.code, 503)
+                editor.assert_called_once()
+                editor.return_value = {"available": True, "running": False}
+                with urlopen(request_output("capcut"), timeout=5) as response:
+                    self.assertEqual(json.load(response)["payload"]["output_mode"], "capcut")
+                voice.assert_not_called()
         finally:
             server.shutdown()
             server.server_close()
@@ -594,6 +654,7 @@ class WebProgressTests(unittest.TestCase):
         )
         self.assertEqual(queued["status"], "queued")
         self.assertEqual(queued["payload"]["mode"], "video_production")
+        self.assertEqual(queued["payload"]["output_mode"], "mp4")
 
     def test_script_video_api_previews_and_queues_agentless_job(self) -> None:
         root = self._root()
@@ -665,10 +726,10 @@ class WebProgressTests(unittest.TestCase):
 
             with (
                 patch.object(state.runner, "notify"),
-                patch(
-                    "webapp.server.script_video_runtime_status",
-                    return_value={"available": True},
-                ),
+                patch("production.script_runtime.inspect_ffmpeg_runtime", return_value={"available": True}),
+                patch("production.script_runtime._command_status", return_value={"available": True}),
+                patch("production.script_runtime._windows_sapi_status", return_value={"available": True}),
+                patch("production.script_runtime.capcut_runtime_status") as editor,
             ):
                 render_request = Request(
                     f"{base_url}/api/production/script-render",
@@ -684,6 +745,7 @@ class WebProgressTests(unittest.TestCase):
                 )
                 with urlopen(render_request, timeout=5) as response:
                     queued = json.loads(response.read().decode("utf-8"))
+                editor.assert_not_called()
         finally:
             server.shutdown()
             server.server_close()
@@ -705,6 +767,7 @@ class WebProgressTests(unittest.TestCase):
             "R-TEST",
         )
         self.assertEqual(queued["payload"]["mode"], "script_video")
+        self.assertEqual(queued["payload"]["output_mode"], "mp4")
         self.assertEqual(queued["payload"]["script"], script)
 
     def test_script_video_running_cancel_propagates_to_pipeline(self) -> None:

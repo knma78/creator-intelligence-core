@@ -7,11 +7,10 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
-import yaml
 
 from config import SETTINGS, Settings, ensure_directories
 from infrastructure.atomic_io import atomic_write_json, atomic_write_text
@@ -94,17 +93,18 @@ def get_douyin_status(settings: Settings = SETTINGS) -> dict[str, Any]:
             runtime = {}
 
     ready = not missing
-    state = "ready" if ready else str(runtime.get("state") or "required")
+    state = "ready" if ready else str(runtime.get("state") or "anonymous")
     if state == "ready" and not ready:
-        state = "required"
+        state = "anonymous"
     message = (
-        "抖音访问已配置，可以分析单视频和创作者主页。"
+        "已保存抖音会话，默认仍匿名抓取；需要时勾选“本次使用已保存登录”。"
         if ready
-        else str(runtime.get("message") or "首次使用抖音前，请完成一次网页登录。")
+        else str(runtime.get("message") or "默认匿名抓取公开内容；平台限制访问时再登录验证。")
     )
     return {
         "state": state,
         "ready": ready,
+        "default_access_mode": "anonymous",
         "message": message,
         "adapter_available": DouyinAdapter(settings).available,
         "cookie_file": str(douyin_cookie_path(settings)),
@@ -157,9 +157,10 @@ def start_douyin_login(settings: Settings = SETTINGS) -> dict[str, Any]:
 
 
 class DouyinAdapter:
-    def __init__(self, settings: Settings = SETTINGS):
+    def __init__(self, settings: Settings = SETTINGS, *, progress_callback: Callable[[str], None] | None = None):
         self.settings = settings
         self.last_warning: str | None = None
+        self.progress_callback = progress_callback
 
     @property
     def available(self) -> bool:
@@ -170,34 +171,53 @@ class DouyinAdapter:
 
     @property
     def ready(self) -> bool:
+        if not self.settings.acquisition_use_login:
+            return False
         cookies = load_douyin_cookies(self.settings)
         return self.available and REQUIRED_COOKIE_KEYS.issubset(cookies)
 
     def download(self, source: str, limit: int = 1) -> list[Video]:
+        normalized = extract_douyin_url(source)
+        profile_id = douyin_profile_id(normalized)
+        target_video_id = douyin_video_id(normalized)
+        is_profile = profile_id is not None and target_video_id is None
+        if not self.settings.acquisition_use_login and is_profile:
+            return self._download_public_profile(str(profile_id), limit)
+        if not self.settings.acquisition_use_login and not is_profile:
+            return self._download_anonymous(source, limit)
+        if is_profile:
+            # Query parameters such as vid select a UI overlay, not the creator.
+            normalized = f"https://www.douyin.com/user/{profile_id}"
         ensure_directories(self.settings)
         self.last_warning = None
         if not self.available:
             raise RuntimeError(
                 "抖音下载适配器不可用。请确认 integrations/douyin-downloader 已安装。"
             )
-        cookies = load_douyin_cookies(self.settings)
+        cookies = load_douyin_cookies(self.settings) if self.settings.acquisition_use_login else {}
         missing = sorted(REQUIRED_COOKIE_KEYS - cookies.keys())
-        if missing:
+        if self.settings.acquisition_use_login and missing:
             raise RuntimeError(
                 "抖音需要一次性网页登录。请在网页主界面点击“登录抖音”，"
                 "登录成功后重新提交任务。"
             )
 
-        normalized = extract_douyin_url(source)
-        profile_id = douyin_profile_id(normalized)
-        target_video_id = douyin_video_id(normalized)
-        is_profile = profile_id is not None and target_video_id is None
+        # The video-only installation does not load the downloader's YAML stack.
+        try:
+            import yaml
+        except ImportError as exc:
+            raise RuntimeError("抖音下载需要 PyYAML，请安装 requirements/acquisition.txt。") from exc
+
         requested_limit = max(1, min(int(limit or 1), self.settings.batch_limit))
+        access_mode = "saved-login" if self.settings.acquisition_use_login else "anonymous"
         job_key = hashlib.sha1(
-            f"{normalized}|{requested_limit}".encode("utf-8")
+            f"{normalized}|{requested_limit}|{access_mode}".encode("utf-8")
         ).hexdigest()[:12]
         job_dir = self.settings.douyin_cache_dir / "jobs" / job_key
         media_dir = self.settings.douyin_cache_dir / "media"
+        if not self.settings.acquisition_use_login:
+            # Do not mistake an older authenticated download for anonymous success.
+            media_dir = self.settings.douyin_cache_dir / "anonymous_media"
         job_dir.mkdir(parents=True, exist_ok=True)
         media_dir.mkdir(parents=True, exist_ok=True)
         config_path = job_dir / "config.yml"
@@ -228,20 +248,74 @@ class DouyinAdapter:
         if not videos:
             if timed_out:
                 raise RuntimeError(
-                    f"抖音下载超过 {self.settings.douyin_adapter_timeout} 秒，"
+                    f"抖音下载超过 {self._adapter_timeout()} 秒，"
                     "且缓存中没有可继续分析的完整视频。请减少批量数量后重试。"
                 )
             raise RuntimeError(
-                "抖音适配器没有取得可分析的视频。请确认链接是公开视频；"
-                "如果登录已过期，请点击“重新登录抖音”后再试。"
+                "抖音适配器没有取得可分析的视频。未取得列表不代表该作者已学习完毕，"
+                "也不能据此判定必须登录。请在官方页面检查作品是否公开，或改用单视频链接；"
+                f"诊断日志：{job_dir / 'adapter.log'}"
             )
         if timed_out:
             self.last_warning = (
-                f"抖音下载达到 {self.settings.douyin_adapter_timeout} 秒上限，"
+                f"抖音下载达到 {self._adapter_timeout()} 秒上限，"
                 f"已回收 {len(videos)} 个完整视频继续分析；未完成的临时文件不会使用。"
             )
             logger.warning(self.last_warning)
         return videos
+
+    def _download_public_profile(self, profile_id: str, limit: int) -> list[Video]:
+        from downloader.douyin_public import download_public_media, read_public_profile
+        from infrastructure.cancellation import raise_if_cancelled
+
+        ensure_directories(self.settings)
+        self.last_warning = None
+        requested = max(1, min(int(limit or 1), self.settings.batch_limit))
+        progress = self.progress_callback or (lambda message: None)
+        progress("正在以全新未登录浏览器读取公开作品列表，不读取已有账号。")
+        profile = read_public_profile(profile_id, self.settings, requested)
+        progress(f"已读取 {profile.observed_count} 条非置顶公开视频记录，本次下载 {len(profile.items)} 条。")
+        directory = self.settings.douyin_cache_dir / "anonymous_media" / profile_id
+        directory.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(directory / "public_scan.json", {
+            "source": f"https://www.douyin.com/user/{profile_id}",
+            "access_mode": "anonymous_web", "saved_login_used": False,
+            "observed_count": profile.observed_count, "selected_count": len(profile.items),
+            "login_boundary": profile.login_boundary, "scan_exhausted": False,
+            "video_ids": [str(item["aweme_id"]) for item in profile.items],
+        })
+        if profile.login_boundary:
+            self.last_warning = (
+                "已取得匿名可见作品；平台提示“登录后查看更多作品”。本次仅处理公开部分，"
+                "不代表该作者已学习完毕；需要更多作品时可主动登录并勾选“本次使用已保存登录”。"
+            )
+            progress(self.last_warning)
+        videos = []
+        for index, item in enumerate(profile.items, 1):
+            raise_if_cancelled(None)
+            prefix = f"下载公开作品 {index}/{len(profile.items)}"
+            progress(prefix)
+            media = download_public_media(item, profile, self.settings, directory,
+                                          lambda message: progress(f"{prefix}：{message}"))
+            metadata = directory / f"{item['aweme_id']}_data.json"
+            atomic_write_json(metadata, item)
+            video = self._video_from_adapter(item, media, metadata)
+            video.extra_metadata.update(adapter="anonymous_web", access_mode="anonymous", saved_login_used=False)
+            self._persist_video(video)
+            videos.append(video)
+        return videos
+
+    def _download_anonymous(self, source: str, limit: int) -> list[Video]:
+        """yt-dlp supports single Douyin videos, not creator profiles."""
+        from downloader.social import SocialVideoDownloader
+        from infrastructure.cancellation import raise_if_cancelled
+        normalized = extract_douyin_url(source)
+        raise_if_cancelled(None)
+        return [SocialVideoDownloader("douyin", self.settings).download(normalized)]
+
+    def _adapter_timeout(self) -> int:
+        configured = max(60, self.settings.douyin_adapter_timeout)
+        return configured if self.settings.acquisition_use_login else min(configured, 60)
 
     def _adapter_config(
         self,
@@ -250,6 +324,8 @@ class DouyinAdapter:
         limit: int,
     ) -> dict[str, Any]:
         return {
+            "auto_cookie": False,
+            "cookies": {},
             "link": [source],
             "path": str(media_dir),
             "music": False,
@@ -270,7 +346,7 @@ class DouyinAdapter:
             "database": False,
             "progress": {"quiet_logs": True},
             "browser_fallback": {
-                "enabled": True,
+                "enabled": self.settings.acquisition_use_login,
                 "headless": False,
                 "max_scrolls": max(8, limit * 3),
                 "idle_rounds": 4,
@@ -297,6 +373,10 @@ class DouyinAdapter:
         env["PYTHONUTF8"] = "1"
         env["PYTHONIOENCODING"] = "utf-8"
         env["DOUYIN_COOKIE"] = cookie_header
+        if not self.settings.acquisition_use_login:
+            # Keep the isolated anonymous output path and bounded concurrency.
+            env.pop("DOUYIN_PATH", None)
+            env.pop("DOUYIN_THREAD", None)
         command = [
             sys.executable,
             str(self.settings.douyin_adapter_dir / "run.py"),
@@ -313,7 +393,9 @@ class DouyinAdapter:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=max(60, self.settings.douyin_adapter_timeout),
+                stdin=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                timeout=self._adapter_timeout(),
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
@@ -323,7 +405,7 @@ class DouyinAdapter:
                 encoding="utf-8",
             )
             raise DouyinAdapterTimeout(
-                f"抖音下载超过 {self.settings.douyin_adapter_timeout} 秒，任务已停止，"
+                f"抖音下载超过 {self._adapter_timeout()} 秒，任务已停止，"
                 "已完成的文件仍保留在缓存中。"
             ) from exc
         finally:
@@ -331,13 +413,20 @@ class DouyinAdapter:
             (job_dir / ".cookies.json").unlink(missing_ok=True)
 
         log_path = job_dir / "adapter.log"
-        log_path.write_text(
-            (completed.stdout or "") + "\n" + (completed.stderr or ""),
-            encoding="utf-8",
-        )
+        output = (completed.stdout or "") + "\n" + (completed.stderr or "")
+        log_path.write_text(output, encoding="utf-8")
+        # The CLI may report a per-URL failure while exiting with code zero.
+        # Use its explicit server-rejection marker, not generic cookie warnings.
+        if re.search(r"login required\s*\(status_code=|登录态失效，\s*需要重新登录", output):
+            raise RuntimeError(f"抖音平台要求登录后访问；本次未自动登录。诊断日志：{log_path}")
+        if "Failed to get user info:" in output and "error=Empty 200 response" in output:
+            raise RuntimeError(
+                "抖音主页请求受阻：Empty 200 response；平台返回空响应，未取得作者列表，"
+                f"未自动登录。诊断日志：{log_path}"
+            )
         if completed.returncode != 0:
             raise RuntimeError(
-                "抖音适配器执行失败。请检查网页登录状态；详细日志已保存到 "
+                "抖音适配器执行失败，不能仅凭此判定需要账号授权。详细日志已保存到 "
                 f"{log_path}。"
             )
 

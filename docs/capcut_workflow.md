@@ -1,16 +1,15 @@
 # CapCut international workflow
 
-The video factory now ends in an editable CapCut International draft:
+CapCut is optional. All three Web UI modes export an MP4 with FFmpeg by default.
+For an editable project, select **MP4 ＋ CapCut 草稿（可选精剪）** before starting.
 
-`video factory -> MP4 preview + automated QA -> editable CapCut draft -> review and export in CapCut`
+`video factory -> FFmpeg MP4 + automated QA -> optional editable CapCut draft`
 
-Both Web UI production modes use this hand-off. Script mode writes separate
-visual, narration, and editable caption tracks. Existing-video mode writes the
-selected source interval and an editable caption track. The worker creates the
-draft through the local CLI; it does not use Computer Use or simulate imports in
-the CapCut window. FFmpeg still makes a preview for automated QA, while the
-CapCut draft is the final editable project. MP4 export remains a user action in
-CapCut because the installed adapter has no native export API.
+Script and novel modes write visual, narration and editable caption tracks.
+Existing-video mode writes the selected source interval and an editable caption
+track. The worker uses the local CLI, not the CapCut GUI. If you change the
+draft, export those edits manually in CapCut; the automated QA covers the
+original FFmpeg MP4, not a subsequent editor export.
 
 ## Installed components
 
@@ -89,8 +88,8 @@ upstream single video/audio track model; add/mix music in CapCut when needed.
   it does not assert that CapCut has rendered or visually verified it.
 - Keep the job's video-production folder in place: the CapCut project references
   generated visuals, narration, and subtitles by absolute path.
-- Close CapCut normally before starting a factory job. Runtime status checks
-  this requirement, and the draft adapter never force-closes the application.
+- Only close CapCut before requesting a new draft. MP4-only tasks do not
+  check the editor or require closing it. The adapter never force-closes it.
 - Package/draft schema compatibility is version-dependent. Check the local
   verification report before assuming a newer CapCut version is supported.
 
@@ -99,7 +98,7 @@ upstream single video/audio track model; add/mix music in CapCut when needed.
 Validate compatibility against the installed CapCut version before production
 use. Personal verification records and finished sample projects are not part of
 this source distribution. MCP registration is local to the client that uses it;
-the Web UI invokes the adapter as its final project-generation step.
+the Web UI invokes the adapter only when an editable draft is requested.
 
 ```powershell
 .venv-capcut/Scripts/python.exe -m unittest discover -s tests -p test_capcut_bridge.py -v

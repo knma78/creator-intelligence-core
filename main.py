@@ -86,6 +86,7 @@ def parse_args() -> argparse.Namespace:
         help="Max videos to analyze for creator/content batch mode.",
     )
     parser.add_argument("--v3", action="store_true", help="Enable V3 enrichment: comments, cover, OCR, title stats.")
+    parser.add_argument("--use-saved-login", action="store_true", help="Explicitly use saved platform cookies for this run; default is anonymous.")
     parser.add_argument("--build-kb", action="store_true", help="Build the local RAG knowledge base after analysis, or by itself.")
     parser.add_argument("--build-vector-kb", action="store_true", help="Build the Chroma semantic vector knowledge base.")
     parser.add_argument("--semantic-search", help="Search only the Chroma semantic vector knowledge base.")
@@ -96,7 +97,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--creator-search", help="Search the Creator Knowledge Base.")
     parser.add_argument("--build-template-library", action="store_true", help="Build reusable creator capability templates.")
     parser.add_argument("--creator-specs", default="", help="Optional creator specs JSON for author aliases and positioning.")
-    parser.add_argument("--up-advisor", help="Ask which UP series should be crawled next for a target direction.")
     parser.add_argument("--gap-analysis", action="store_true", help="Run rule-first Knowledge Gap Analysis.")
     parser.add_argument("--gap-ability", help="Optional ability key/name for focused gap analysis.")
     parser.add_argument(
@@ -111,7 +111,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     _configure_console_encoding()
     args = parse_args()
-    settings = replace(SETTINGS, overwrite_cache=args.overwrite)
+    settings = replace(SETTINGS, overwrite_cache=args.overwrite, acquisition_use_login=args.use_saved_login)
     setup_logging(settings)
     logger.info("Starting Content Research Pipeline")
     try:
@@ -138,14 +138,6 @@ def main() -> None:
 
             result = run_advanced_knowledge_graph(settings)
             print(json.dumps(result, ensure_ascii=False, indent=2))
-            return
-
-        if args.up_advisor is not None and not args.source:
-            from exporter.up_advisor import build_up_advisor_report
-
-            result = build_up_advisor_report(args.up_advisor, settings.output_dir)
-            print(f"UP advisor markdown: {result['markdown']}")
-            print(f"UP advisor JSON: {result['json']}")
             return
 
         if (args.gap_analysis or args.gap_ability) and not args.source:

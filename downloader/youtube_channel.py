@@ -4,10 +4,12 @@ import hashlib
 import json
 import logging
 import re
+from itertools import islice
 from pathlib import Path
 from typing import Any, Iterable
 
 from config import SETTINGS, Settings
+from downloader.access_policy import access_issue
 from downloader.youtube import is_youtube_channel_url, normalize_youtube_channel_url
 from downloader.yt_dlp_common import apply_yt_dlp_options
 from infrastructure.atomic_io import atomic_write_json
@@ -114,12 +116,12 @@ class YoutubeChannelCrawler:
             "no_warnings": True,
             "extract_flat": "in_playlist",
             "skip_download": True,
-            "ignoreerrors": True,
+            "ignoreerrors": False,
             "playlistend": limit,
             "lazy_playlist": True,
-            "retries": 3,
-            "extractor_retries": 3,
-            "socket_timeout": 30,
+            "retries": 1,
+            "extractor_retries": 1,
+            "socket_timeout": 15,
         }
         apply_yt_dlp_options(options, self.settings, "youtube")
 
@@ -128,11 +130,16 @@ class YoutubeChannelCrawler:
             try:
                 with yt_dlp.YoutubeDL(options) as ydl:
                     info = ydl.extract_info(source, download=False)
+                    if isinstance(info, dict):
+                        # Consume lazy pages before closing their HTTP client.
+                        info = {**info, "entries": list(islice(_iter_entries(info), limit))}
                 if isinstance(info, dict):
                     return info
             except Exception as exc:
                 raise_if_cancelled(None)
                 last_error = exc
+                if access_issue(exc, "youtube"):
+                    raise
                 logger.info(
                     "YouTube channel list fetch attempt %s failed: %s",
                     attempt + 1,
@@ -196,11 +203,9 @@ def _humanize_youtube_channel_error(exc: Exception) -> str:
     lowered = message.lower()
     if "cookie file does not exist" in lowered:
         return message
-    if any(term in lowered for term in ("sign in", "not a bot", "login", "cookies")):
-        return (
-            "YouTube 要求登录或人机验证。请回到网页主界面"
-            "点击“重新登录YouTube”刷新本地会话。"
-        )
+    issue = access_issue(exc, "youtube")
+    if issue:
+        return issue["message"]
     if "unsupported url" in lowered:
         return "无法识别该 YouTube 频道主页，请使用频道的 @名称 或 /channel/ 链接。"
     return message

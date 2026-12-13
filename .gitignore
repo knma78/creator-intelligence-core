@@ -12,6 +12,8 @@
 **/*cookies*.txt
 
 # Runtime data and private research results
+.creator-intelligence/
+/.local/
 /cache/
 /output/
 /logs/

@@ -17,6 +17,7 @@ from infrastructure.cancellation import (
 from infrastructure.creator_progress import CreatorProgressStore
 from infrastructure.progress import BatchProgressMessage
 from downloader.bilibili_up import BilibiliUPCrawler, normalize_up_url, up_cache_key
+from downloader.access_policy import access_issue
 from downloader.douyin_adapter import DouyinAdapter, extract_douyin_url
 from downloader.social import is_douyin_profile_url
 from downloader.youtube import is_youtube_channel_url, normalize_youtube_channel_url
@@ -299,7 +300,8 @@ def _run_up_pipeline(
                     str(exc),
                 )
             logger.exception("Batch item failed: %s", source_url)
-            failures.append({"index": index, "source_url": source_url, "error": str(exc)})
+            failures.append({"index": index, "source_url": source_url, "error": str(exc),
+                             "access_issue": access_issue(exc, platform)})
             progress("创作者批量", _batch_progress(index, len(videos), 100), f"第 {index}/{len(videos)} 个视频失败：{exc}")
         _write_manifest(
             manifest_path,
@@ -407,6 +409,7 @@ def _run_up_pipeline(
         "manifest_path": manifest_path,
         "success_count": len(records),
         "failure_count": len(failures),
+        "access_issues": [item["access_issue"] for item in failures if item.get("access_issue")],
         "knowledge_base_path": kb_path,
         "knowledge_base_status": knowledge_base_status,
         "knowledge_base_skipped_reason": knowledge_base_skipped_reason,
@@ -432,7 +435,7 @@ def _resolve_douyin_creator_source(
     context.progress("抖音主页", 18, "正在解析抖音创作者主页。")
     normalized = extract_douyin_url(source)
     context.progress("抖音主页", 22, "正在获取并缓存抖音创作者最新视频。")
-    adapter = DouyinAdapter(context.settings)
+    adapter = DouyinAdapter(context.settings, progress_callback=lambda message: context.progress("抖音主页", 22, message))
     scan_limit = max(1, int(context.limit or context.settings.batch_limit))
     acquired_videos = adapter.download(
         normalized,
