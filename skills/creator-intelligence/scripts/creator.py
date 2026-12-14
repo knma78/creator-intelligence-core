@@ -83,6 +83,13 @@ def arguments():
         cmd.add_argument("--platform", choices=("douyin", "shorts", "xiaohongshu", "square", "bilibili", "youtube"),
                          default="douyin")
         cmd.add_argument("--fps", type=int, choices=(25, 30, 60), default=30)
+    briefing = commands.add_parser("briefing", help="每日／每周简讯：按整句旁白拼接实拍或演示视频")
+    modes = briefing.add_subparsers(dest="briefing_action", required=True)
+    for action, help_text in (("plan", "只核对来源、素材和时间轴"), ("render", "配音并输出待复核 MP4")):
+        cmd = modes.add_parser(action, help=help_text)
+        cmd.add_argument("manifest", type=Path, help="简讯清单 JSON；素材路径相对于清单目录")
+        if action == "render":
+            cmd.add_argument("--online-voice", action="store_true", help="允许缺少录音的句子使用 Edge TTS")
     add_amv(commands)
     return parser.parse_args()
 
@@ -113,7 +120,7 @@ def settings_for(args):
     settings = Settings(base_dir=workspace, acquisition_use_login=getattr(args, "use_saved_login", False),
                         llm_api_key=None, rag_search_backend="lexical", openclip_allow_download=False,
                         playback_capture_enabled=False)
-    if args.command == "render" and not args.online_voice:
+    if args.command in ("render", "briefing") and not getattr(args, "online_voice", False):
         from dataclasses import replace
         settings = replace(settings, edge_tts_path=None)
     return settings
@@ -230,6 +237,9 @@ def research_local(args, settings, cancelled):
 
 
 def execute(args, settings, cancelled):
+    if args.command == "briefing":
+        from production.briefing import run_briefing
+        return run_briefing(args, settings, cancelled, progress)
     if args.command == "amv":
         from production.amv import run_amv
         return run_amv(args, settings, cancelled, progress)
@@ -303,7 +313,7 @@ def main():
                 with maintenance_lock(settings, check=lambda: raise_if_cancelled(cancelled)):
                     result = execute(args, settings, cancelled)
         code = 1 if result.get("failure_count") or result.get("failures") else 0
-        if args.command == "amv":
+        if args.command in ("amv", "briefing"):
             code = result["exit_code"]
         reply = {"ok": code == 0, "command": args.command, "workspace": str(settings.base_dir), "result": result}
     except (KeyboardInterrupt, Exception) as exc:

@@ -116,16 +116,18 @@ def probe_media(
     ffprobe_path: str,
     *,
     timeout_seconds: float = 15,
+    local_only: bool = False,
 ) -> dict[str, Any]:
     command = [
         ffprobe_path,
         "-v",
         "error",
+        *(["-protocol_whitelist", "file"] if local_only else []),
         "-show_entries",
         (
             "format=duration,size,bit_rate:"
             "stream=index,codec_name,codec_type,width,height,"
-            "r_frame_rate,sample_rate,channels"
+            "r_frame_rate,sample_rate,channels,duration,nb_frames:stream_disposition=attached_pic"
         ),
         "-of",
         "json",

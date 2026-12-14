@@ -67,7 +67,7 @@ def runtime_sources():
 
 def archive_bytes():
     files = {name: SKILL / name for name in (
-        "SKILL.md", "agents/openai.yaml", "scripts/creator.py", "references/amv.md",
+        "SKILL.md", "agents/openai.yaml", "scripts/creator.py", "references/amv.md", "references/briefing.md",
     )}
     for source in [*runtime_sources(), *(ROOT / item for item in RESOURCES)]:
         files["scripts/core/" + source.relative_to(ROOT).as_posix()] = source

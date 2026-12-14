@@ -668,11 +668,13 @@ def _run_cancellable_process(
     timeout_seconds: float,
     timeout_message: str,
     heartbeat_callback: Callable[[int], None] | None = None,
+    cwd: Path | None = None,
 ) -> tuple[int, str, str]:
     """Run a subprocess while continuously draining both output pipes."""
 
     process = subprocess.Popen(
         command,
+        cwd=cwd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

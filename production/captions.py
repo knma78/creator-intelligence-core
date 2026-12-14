@@ -325,10 +325,14 @@ def write_ass(
     font_size: int = 20,
     margin_v: int = 60,
     alignment: int = 2,
+    bold: bool = False,
+    outline: int = 3,
+    single_line: bool = False,
 ) -> Path:
     """Write an ASS subtitle file with explicit canvas resolution and bottom-safe style."""
     if not cues:
         raise ValueError("不能写入空字幕。")
+    wrap = "WrapStyle: 2\n" if single_line else ""
     header = (
         "[Script Info]\n"
         "Title: ContentResearchGenerated\n"
@@ -337,14 +341,14 @@ def write_ass(
         f"PlayResY: {height}\n"
         "ScaledBorderAndShadow: yes\n"
         "YCbCr Matrix: TV.601\n"
-        "\n"
+        f"{wrap}\n"
         "[V4+ Styles]\n"
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
         "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, "
         "ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, "
         "MarginR, MarginV, Encoding\n"
         f"Style: Default,{font_name},{font_size},&H00FFFFFF,&H000000FF,&H00101010,"
-        f"&H00000000,0,0,0,0,100,100,0,0,1,3,1,{alignment},40,40,{margin_v},1\n"
+        f"&H00000000,{-1 if bold else 0},0,0,0,100,100,0,0,1,{outline},1,{alignment},40,40,{margin_v},1\n"
         "\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"

@@ -1,20 +1,20 @@
 # Creator Intelligence Core
 
-同一套本地引擎有两种入口。自己操作可用下方的 **Web 工作台**；让 Agent 操作则安装 **creator-intelligence Skill**，不需要启动工作台。两者都支持单独保存 B 站视频、视频研究、知识检索、文稿和小说口播、原声片段导出。 另有仅限 Skill 的 **AMV 音乐卡点混剪**，直接用本地素材，不需要先做研究。
+同一套本地引擎有两种入口。自己操作可用下方的 **Web 工作台**；让 Agent 操作则安装 **creator-intelligence Skill**，不需要启动工作台。两者都支持单独保存 B 站视频、视频研究、知识检索、文稿和小说口播、原声片段导出。Skill 还支持两种直接用本地视频的剪辑：**新闻、科技与财经简讯**按逐句旁白配画面，**AMV 混剪**按音乐节奏切镜头。两种都无需先做研究。
 
 ## 作为 Skill 使用
 
-从此仓库获取包含 AMV 的便携版：安装 Python 3.12 或 3.13，在 PowerShell 运行：
+从此仓库获取包含简讯和 AMV 的便携版：安装 Python 3.12 或 3.13，在 PowerShell 运行：
 
 ```powershell
 git clone https://github.com/knma78/creator-intelligence-core.git
 cd creator-intelligence-core
-python tools/build_creator_skill.py --output dist/creator-intelligence-amv.zip
+python tools/build_creator_skill.py --output dist/creator-intelligence-briefing.zip
 ```
 
 已有源码时只需要在仓库根目录执行最后一行。打包使用 Python 标准库，无需安装模型或启动服务；运行时依赖按下表选择。
 
-需要可执行本机 Python 的 Agent。收到 `creator-intelligence.zip` 或 `creator-intelligence-amv.zip` 后，解压到宿主的技能目录。例如 Codex 的用户目录结构为 `.codex/skills/creator-intelligence/SKILL.md`，同级应有 `agents/` 和 `scripts/core/`。重新加载技能或新开会话；没有本机执行权限的聊天客户端无法直接运行。不要只复制仓库里的 `SKILL.md` 或 `skills/creator-intelligence/`，该源码入口依赖本仓库，分发包才包含引擎。
+需要可执行本机 Python 的 Agent。拿到当前版本打包的 `creator-intelligence.zip` 或 `creator-intelligence-briefing.zip` 后，解压到宿主的技能目录。例如 Codex 的用户目录结构为 `.codex/skills/creator-intelligence/SKILL.md`，同级应有 `agents/` 和 `scripts/core/`。重新加载技能或新开会话；没有本机执行权限的聊天客户端无法直接运行。不要只复制仓库里的 `SKILL.md` 或 `skills/creator-intelligence/`，该源码入口依赖本仓库，分发包才包含引擎。
 
 安装 Python 3.12 / 3.13，建议在自己的项目里创建虚拟环境 `python -m venv .venv`。用该环境的 Python 调用 Skill；下面是 PowerShell 示例（按实际解压位置调整）。自检本身不下载模型。
 
@@ -30,6 +30,7 @@ $creatorSkill = Join-Path $env:USERPROFILE '.codex\skills\creator-intelligence'
 | 仅下载 B 站视频 | `requirements/media.txt` | FFmpeg 用于合并音视频；不安装 Whisper |
 | 研究单条视频、UP 主、创建和检索索引 | `requirements.txt` | 无字幕时需要 FFmpeg、Whisper 及模型；已有本地 SRT 可直接指定 |
 | 文稿、小说口播、原声剪辑 | `requirements/video.txt` | MP4 要求 FFmpeg、FFprobe 和中文字体；文稿与小说另需可用配音 |
+| 每日 / 每周简讯（Skill） | 离线只用 Python 标准库 | 完整 FFmpeg（含 libass）、FFprobe、中文字体；自备逐句录音或 Windows 本地中文语音 |
 | AMV 混剪、复核（Skill） | `requirements/amv.txt`（NumPy） | 完整 FFmpeg（libx264、AAC）及 FFprobe；不需要 Whisper、配音、剪辑软件或显卡 |
 
 例如告诉 Agent：
@@ -38,6 +39,17 @@ $creatorSkill = Join-Path $env:USERPROFILE '.codex\skills\creator-intelligence'
 - “用 $creator-intelligence 研究这个 UP 主的 5 条视频，比较开场方式，附报告依据。”
 - “用 $creator-intelligence 把这份小说正文预览成竖屏分镜，先不要生成视频。”
 - “用 $creator-intelligence 把这个素材目录按这首配乐混剪成竖屏，先出剪辑单，确认后再渲染。” 见[混剪参数和复核流程](skills/creator-intelligence/references/amv.md)。
+- “用 $creator-intelligence 把核过来源的这期科技周报和本地演示视频剪成简讯。先告诉我每条缺几秒画面、哪些是替代镜头。” 见[简讯清单与选片规则](skills/creator-intelligence/references/briefing.md)。
+
+**从源码试用简讯**：按上面的清单示例准备 `edition.json` 和本地素材，在仓库根目录执行：
+
+```powershell
+python -I -B skills/creator-intelligence/scripts/creator.py --workspace .\work briefing plan .\edition.json
+# 核对事实来源、使用权限、缺片和替代画面后再运行
+python -I -B skills/creator-intelligence/scripts/creator.py --workspace .\work briefing render .\edition.json
+```
+
+`plan` 只排时间轴，不下载、不配音。未提供录音时为估时。`render` 按实测配音时长剪辑，缺片或来源未核对会返回阻断原因。输出 720p / 30 fps 的 MP4、单行字幕、抽帧和检查报告。工具不会自动搜新闻、核实事实或发布，交付前请完整看一遍。
 
 默认数据目录为当前任务目录下的 `.creator-intelligence/`，可以通过全局参数 `--workspace` 固定；与桌面工作台的知识库、任务、密钥和登录状态分开。原片只写指定目录。Skill 默认匿名、用本地规则分析和本地语音；在线配音需明确允许。更多命令见 [Skill 说明](skills/creator-intelligence/SKILL.md)。
 

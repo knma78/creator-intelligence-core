@@ -62,6 +62,8 @@ class PortableSkillTests(unittest.TestCase):
         self.assertEqual({n for n in self.members if "integrations" in Path(n).parts},
                          {prefix + name for name in expected})
         self.assertTrue((self.skill / "references/amv.md").is_file())
+        self.assertTrue((self.skill / "references/briefing.md").is_file())
+        self.assertTrue((core / "production/briefing.py").is_file())
         self.assertTrue((core / "requirements/amv.txt").is_file())
         for name in self.members:
             self.assertTrue(name.startswith("creator-intelligence/"))
@@ -73,7 +75,7 @@ class PortableSkillTests(unittest.TestCase):
             if not name.endswith(".py") and not name.endswith("/LICENSE"):
                 self.assertIn(Path(name).name, {
                     "SKILL.md", "openai.yaml", "THIRD_PARTY_NOTICES.md", "requirements.txt",
-                    "core.txt", "video.txt", "download.txt", "media.txt", "amv.txt", "amv.md",
+                    "core.txt", "video.txt", "download.txt", "media.txt", "amv.txt", "amv.md", "briefing.md",
                 })
 
     def test_preview_and_bad_download_create_no_analysis_or_render(self):
@@ -111,6 +113,58 @@ class PortableSkillTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("requirements/amv.txt", json.loads(result.stdout)["error"])
         self.assertFalse((self.work / "output").exists())
+
+    def test_portable_briefing_blocks_unverified_then_renders_local_video(self):
+        import shutil
+        from unittest.mock import patch
+
+        from config import Settings
+
+        settings = Settings()
+        ffmpeg = shutil.which(settings.video_ffmpeg_path)
+        ffprobe = shutil.which(settings.ffprobe_path)
+        if not ffmpeg or not ffprobe or Path(ffmpeg).stem.lower() != "ffmpeg":
+            self.skipTest("Briefing smoke test requires full FFmpeg and FFprobe")
+        self.enterContext(patch.dict(os.environ, VIDEO_FFMPEG_PATH=ffmpeg, FFPROBE_PATH=ffprobe))
+        subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=4",
+                        "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.2",
+                        "-map", "0:v:0", "-threads", "1", "-c:v", "libx264", str(self.work / "画面.mp4"),
+                        "-map", "1:a:0", str(self.work / "录音.wav")], check=True, timeout=20)
+        path = self.work / "本期.json"
+        story = {
+            "topic": "模拟演示", "status": "forecast", "source": "https://example.org/demo",
+            "sentences": [{"text": "演示预计使用 6.3 版。", "audio": "录音.wav"},
+                          {"text": "这是模拟画面。", "audio": "录音.wav"}],
+            "clips": [{"file": "画面.mp4", "kind": "official", "source": "self", "out": 2, "sentence": 1},
+                      {"file": "画面.mp4", "kind": "related", "source": "self", "in": 2, "sentence": 2,
+                       "reason": "旧版操作演示"}],
+        }
+        data = {"version": 1, "date": "2026-12-15", "items": [story]}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        for action in ("plan", "render"):
+            blocked = self.cli("briefing", action, path, expected_code=2)
+            self.assertTrue(blocked["blockers"])
+            self.assertEqual(list(blocked["files"]), ["plan"])
+        story["verified"] = True
+        path.write_text(json.dumps(data), encoding="utf-8")
+        plan = self.cli("briefing", "plan", path)
+        self.assertTrue(any("共用录音" in warning for warning in plan["warnings"]))
+        self.assertFalse(plan["estimated"])
+        self.assertEqual(list(plan["files"]), ["plan"])
+        self.assertEqual(plan["substitutions"][0]["reason"], "旧版操作演示")
+        result = self.cli("briefing", "render", path)
+        self.assertNotEqual(plan["job_dir"], result["job_dir"])
+        self.assertTrue(result["review_required"])
+        self.assertFalse(result["blockers"])
+        files = result["files"]
+        self.assertTrue(Path(files["video"]).is_file())
+        self.assertIn("6.3", Path(files["srt"]).read_text(encoding="utf-8"))
+        qa = json.loads(Path(files["qa"]).read_text(encoding="utf-8"))
+        self.assertEqual(qa["subtitles"]["max_lines_per_block"], 1)
+        self.assertEqual(int(qa["probe"]["streams"][0]["nb_frames"]), 72)
+        self.assertEqual(len(qa["frames"]), 2)
+        for sample in qa["frames"]:
+            self.assertTrue((Path(result["job_dir"]) / sample["file"]).is_file())
 
     def test_portable_amv_plan_render_and_review_boundary(self):
         import shutil
